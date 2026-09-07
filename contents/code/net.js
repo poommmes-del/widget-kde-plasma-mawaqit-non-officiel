@@ -36,7 +36,9 @@ function httpGet(url, options) {
             if (timedOut) { reject(new Error("timeout")); return }
             if (xhr.status === 0) { reject(new Error("network")); return }
             if (xhr.status < 200 || xhr.status >= 300) {
-                reject(new Error("http " + xhr.status)); return
+                const httpErr = new Error("http " + xhr.status)
+                httpErr.httpStatus = xhr.status
+                reject(httpErr); return
             }
             resolve({ status: xhr.status, responseText: xhr.responseText })
         }
@@ -83,7 +85,14 @@ function httpGetAsync(url, onSuccess, onError, options) {
         if (timedOut) return
         if (xhr.status === 0) { if (onError) onError(new Error("network")); return }
         if (xhr.status < 200 || xhr.status >= 300) {
-            if (onError) onError(new Error("http " + xhr.status)); return
+            if (onError) {
+                const httpErr = new Error("http " + xhr.status)
+                // Status numérique exposé pour la classification retryable
+                // (Logic.isRetryableHttpStatus) côté PrayerFetcher.
+                httpErr.httpStatus = xhr.status
+                onError(httpErr)
+            }
+            return
         }
         if (onSuccess) onSuccess({ status: xhr.status, responseText: xhr.responseText })
     }

@@ -209,11 +209,29 @@ Item {
                 if (state._destroyed) return
                 if (fetchId !== activeFetchId) return
                 apiTimeoutTimer.stop()
+                if (err && !Logic.isRetryableHttpStatus(err.httpStatus)) {
+                    handleNonRetryableFailure(fetchId, err.httpStatus)
+                    return
+                }
                 handleApiFetchFailure(fetchId, i18n("Erreur réseau API"))
             }
         )
         activeXhr = handle.xhr
         apiTimeoutTimer.start(fetchId, handle.abort)
+    }
+
+    // 4xx permanent (hors 408/429) : la ressource est absente/interdite,
+    // refaire un fetch ou un fallback HTML ne changera rien. Coupe le
+    // fallback HTML ET le budget de retry, affiche le motif.
+    function handleNonRetryableFailure(fetchId, status) {
+        if (!state) return
+        if (fetchId !== activeFetchId) return
+        apiTimeoutTimer.stop()
+        htmlFallbackTimeoutTimer.stop()
+        retryTimer.stop()
+        retryHelper.reset()
+        state.isLoading = false
+        state.statusText = i18n("Mosquée introuvable ou accès refusé (HTTP %1)", status)
     }
 
     function handleApiFetchFailure(fetchId, reason) {
@@ -262,6 +280,10 @@ Item {
                 if (state._destroyed) return
                 if (fetchId !== activeFetchId) return
                 htmlFallbackTimeoutTimer.stop()
+                if (err && !Logic.isRetryableHttpStatus(err.httpStatus)) {
+                    handleNonRetryableFailure(fetchId, err.httpStatus)
+                    return
+                }
                 state.isLoading = false
                 state.statusText = i18n("Erreur réseau (fallback)")
                 scheduleRetry()

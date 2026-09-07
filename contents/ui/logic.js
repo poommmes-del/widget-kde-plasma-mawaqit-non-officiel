@@ -384,6 +384,18 @@ function sanitizeWeatherForCache(current) {
     }
 }
 
+// Classification HTTP pour la politique de retry.
+//   - 0 / undefined  → erreur transport (pas de réponse) → retryable
+//   - 408 / 429      → timeout / rate-limit → retryable (transitoire)
+//   - autres 4xx     → permanent (mosquée absente/interdite) → NON retryable
+//   - 5xx / 3xx / ...→ transitoire serveur → retryable (comportement historique)
+function isRetryableHttpStatus(status) {
+    if (!status) return true
+    if (status === 408 || status === 429) return true
+    if (status >= 400 && status < 500) return false
+    return true
+}
+
 function tryReadWeatherCache(settings, cityKey, schemaVersion, ttlMs) {
     if (!settings) return null
     const raw = settings.cachedWeatherData
