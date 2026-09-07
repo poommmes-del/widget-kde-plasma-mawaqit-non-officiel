@@ -59,9 +59,29 @@ assert.match(notifications, /sourceSize\.height/)
 const main = read('contents/ui/main.qml')
 assert.match(main, /backend\.clearWeatherState\(\)/)
 
+// F5 : chaque eventId utilisé dans main.qml doit exister dans le notifyrc
+// installé, sinon KDE ne résout ni le nom d'événement ni l'action (le son
+// choisi dans "Notifications de système" est ignoré silencieusement).
+const notifyrc = read('org.kde.plasma.mawaqit.native.notifyrc')
+const eventIds = [...notifyrc.matchAll(/^\[Event\/([^\]]+)\]/gm)].map(m => m[1])
+assert.ok(eventIds.length > 0, 'notifyrc must define at least one [Event/...]')
+const declaredEventIds = [...main.matchAll(/eventId:\s*"([^"]+)"/g)].map(m => m[1])
+assert.ok(declaredEventIds.length > 0, 'main.qml must send at least one notification event')
+for (const id of declaredEventIds) {
+    assert.ok(eventIds.includes(id),
+        `eventId "${id}" missing from notifyrc (known: ${eventIds.join(', ')})`)
+}
+
 assert.equal(existsSync(new URL('../contents/ui/TimeoutTimer.qml', import.meta.url)), true)
 assert.equal(existsSync(new URL('../package.json', import.meta.url)), true)
 assert.equal(existsSync(new URL('../README.md', import.meta.url)), true)
+
+// F5 : le son de prière est BUNDLÉ dans le paquet (pas de dépendance au
+// thème freedesktop du système) — MediaPlayer doit référencer le fichier
+// local et le fichier doit exister.
+assert.match(main, /source:\s*Qt\.resolvedUrl\("\.\.\/code\/message-new-instant\.oga"\)/,
+    'MediaPlayer must use the bundled oga, not a /usr/share absolute path')
+assert.equal(existsSync(new URL('../contents/code/message-new-instant.oga', import.meta.url)), true)
 
 // updateNextPrayer (Lot 5) must set all 5 state properties from conf.
 // Regression guard for the Lot 4 bug where dailyPrayerJumua2 setter was

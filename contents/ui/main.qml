@@ -44,7 +44,7 @@ PlasmoidItem {
     // === Notification KDE native + son ===
     KNotif.Notification {
         id: prayerNotification
-        eventId: "notification"
+        eventId: "prayer-time"
         componentName: "plasma_workspace"
         title: i18n("Heure de la prière")
         text: ""
@@ -59,7 +59,7 @@ PlasmoidItem {
         sourceComponent: MediaPlayer {
             id: prayerSound
             audioOutput: AudioOutput {}
-            source: "file:///usr/share/sounds/freedesktop/stereo/message-new-instant.oga"
+            source: Qt.resolvedUrl("../code/message-new-instant.oga")
         }
     }
     function playPrayerSound() {
