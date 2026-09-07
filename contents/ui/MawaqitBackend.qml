@@ -10,6 +10,7 @@
 
 import QtQuick
 import QtCore
+import org.kde.plasma.core as PlasmaCore
 import org.kde.plasma.plasmoid
 import "logic.js" as Logic
 
@@ -33,6 +34,15 @@ Item {
     readonly property int countdownRampUpIntervalMs: 1000           // 1Hz ramp-up interval
     readonly property int wakeThresholdMs: 90 * 1000                // >90s gap = wake/clock-jump
     readonly property int wakeDebounceMs: 2 * 60 * 1000             // min 2min between wake refreshes
+    readonly property int prayerHighlightWindowMs: 60 * 1000        // highlight + fenêtre notif
+    readonly property int prayerNotificationFallbackMs: 2000        // tick < 2s après l'heure = secours
+    // Horloge injectable (tests) : -1 = horloge réelle. Tout chemin qui
+    // dépend de la date DOIT lire _now()/_nowMs(), jamais new Date()/
+    // Date.now() — sinon les tests de rollover/wake/Jumua ne peuvent pas
+    // être déterministes.
+    property real nowOverrideMs: -1
+    function _now() { return nowOverrideMs >= 0 ? new Date(nowOverrideMs) : new Date() }
+    function _nowMs() { return nowOverrideMs >= 0 ? nowOverrideMs : Date.now() }
     property bool _debug: false
 
     // Standardized debug log. Suppressed unless backend._debug is true.
@@ -73,6 +83,8 @@ Item {
     property string highlightedPrayerName: ""
     property string highlightedPrayerTime: ""
     property string lastPlayedPrayerTime: ""
+    // toDateString() du jour des données appliquées (checkForDayRollover).
+    property string lastPrayerDataDay: ""
     property double lastCountdownTickMs: 0
     property double lastWakeRefreshMs: 0
     property bool timersActive: true
@@ -101,9 +113,10 @@ Item {
     property string _recomposeCacheKey: ""
     property var _recomposeCacheResult: []
     function _recomposeTimes() {
-        const isFri = Logic.isFriday(new Date())
+        const now = _now()
+        const isFri = Logic.isFriday(now)
         const useJumua = isFri && dailyPrayerJumua
-        const key = new Date().toDateString() + "|"
+        const key = now.toDateString() + "|"
             + (useJumua ? dailyPrayerJumua : "-") + "|"
             + rawConfTimes.join(",") + "|" + rawConfShuruq
         if (key === _recomposeCacheKey) return
@@ -181,7 +194,7 @@ Item {
     function mobilePageUrl() { return Logic.buildMobilePageUrl(currentUrl(), configuredLocale(), currentSlug()) }
     function prayerLabel(index) {
         // Friday Dhuhr slot is replaced by Jumua (see _recomposeTimes).
-        if (index === 2 && Logic.isFriday(new Date()) && dailyPrayerJumua) {
+        if (index === 2 && Logic.isFriday(_now()) && dailyPrayerJumua) {
             return _jumuaLabel
         }
         return _defaultPrayerLabels[index] || ""
@@ -203,6 +216,7 @@ Item {
         running: backend.timersActive
         repeat: true
         onTriggered: {
+            backend.checkForDayRollover()
             backend.handleWakeOrClockJump()
             backend.recalculateCountdown()
             backend.updateCountdownTimerInterval()
@@ -210,13 +224,26 @@ Item {
         }
     }
 
+    // Notification de début de prière : timer one-shot armé sur la date
+    // EXACTE de la prochaine prière (schedulePrayerNotification), plus
+    // dépendant d'un tick 1 Hz qui tomberait ou non dans la fenêtre.
+    // repeat: false = pas d'accumulation de timers.
+    Timer {
+        id: prayerNotificationTimer
+        repeat: false
+        onTriggered: backend.emitDuePrayerNotification()
+    }
+    readonly property bool prayerNotificationPending: prayerNotificationTimer.running
+    // Test/observabilité : intervalle courant du one-shot (0 si désarmé).
+    readonly property int _prayerNotificationIntervalMs: prayerNotificationTimer.interval
+
     // === Internal: countdown logic ===
     function updateCountdownTimerInterval() {
         if (!nextPrayerName || !nextPrayerDate) {
             countdownTimer.interval = backend.countdownTickMs
             return
         }
-        const msToNext = nextPrayerDate - new Date()
+        const msToNext = nextPrayerDate - _now()
         countdownTimer.interval = msToNext <= backend.countdownRampUpMs
             ? backend.countdownRampUpIntervalMs
             : backend.countdownTickMs
@@ -233,7 +260,7 @@ Item {
             countdownText = ""
             return false
         }
-        const next = Logic.computeNextPrayer(dailyPrayerTimes, new Date())
+        const next = Logic.computeNextPrayer(dailyPrayerTimes, _now())
         if (!next) {
             nextPrayerName = ""
             nextPrayerTime = ""
@@ -246,11 +273,12 @@ Item {
         recalculateCountdown()
         updateCountdownTimerInterval()
         updatePrayerHighlight()
+        schedulePrayerNotification()
         return true
     }
 
     function handleWakeOrClockJump() {
-        const nowMs = Date.now()
+        const nowMs = _nowMs()
         if (lastCountdownTickMs <= 0) {
             lastCountdownTickMs = nowMs
             return
@@ -272,11 +300,14 @@ Item {
     // UUID is known, e.g. UUID recovery from cache).
     function updateNextPrayer(conf) {
         mosqueName = conf.name || ""
-        mosqueUuid = conf.mosqueUuid || ""
+        // CONDITIONNEL : un payload sans UUID (fallback HTML sans div weather)
+        // ne doit pas écraser l'UUID récupéré du cache dans onCompleted.
+        if (conf.mosqueUuid) mosqueUuid = conf.mosqueUuid
         rawConfTimes = Array.isArray(conf.times) ? conf.times : []
         rawConfShuruq = conf.shuruq || ""
         dailyPrayerJumua = conf.jumua || ""
         dailyPrayerJumua2 = conf.jumua2 || ""
+        lastPrayerDataDay = _now().toDateString()
         _recomposeTimes()
         if (conf.announcements && conf.announcements.length > 0) {
             updateAnnouncements(conf.announcements)
@@ -322,18 +353,29 @@ Item {
         weatherFeeling = ""
     }
 
+    // Garde anti-réentrée : refreshFromCurrentDailyTimes() rappelle
+    // recalculateCountdown() ; si les candidats restent tous passés
+    // (clock-jump vers le futur par ex.), l'appel imbriqué repartirait
+    // dans la même branche → stack overflow / gel du shell. Le rappel
+    // imbriqué sort immédiatement, l'appel externe borne ms à 0.
+    property bool _recalculating: false
+
     function recalculateCountdown() {
+        if (backend._recalculating) return
         if (!nextPrayerName) {
             if (countdownText !== "") countdownText = ""
             return
         }
-        if (nextPrayerDate <= new Date()) {
-            if (!refreshFromCurrentDailyTimes()) {
+        if (nextPrayerDate <= _now()) {
+            backend._recalculating = true
+            const refreshed = refreshFromCurrentDailyTimes()
+            backend._recalculating = false
+            if (!refreshed) {
                 if (countdownText !== "") countdownText = ""
                 return
             }
         }
-        const now = new Date()
+        const now = _now()
         const ms = Math.max(0, nextPrayerDate - now)
         const totalMinutes = Math.ceil(ms / 60000)
         const h = Math.floor(totalMinutes / 60)
@@ -351,28 +393,102 @@ Item {
         highlightedPrayerName = ""
         highlightedPrayerTime = ""
         if (!dailyPrayerTimes || dailyPrayerTimes.length < 6) return
-        const now = new Date()
+        const now = _now()
         for (let i = 0; i < 6; ++i) {
             const prayerDate = Logic.timeToDate(dailyPrayerTimes[i], false)
             const msSincePrayer = now - prayerDate
-            if (msSincePrayer >= 0 && msSincePrayer < 1 * 60 * 1000) {
+            if (msSincePrayer >= 0 && msSincePrayer < prayerHighlightWindowMs) {
                 prayerHighlightActive = true
                 highlightedPrayerName = prayerLabel(i)
                 highlightedPrayerTime = dailyPrayerTimes[i]
-                if (msSincePrayer < 2000 && lastPlayedPrayerTime !== dailyPrayerTimes[i]) {
-                    lastPlayedPrayerTime = dailyPrayerTimes[i]
-                    prayerStarted(highlightedPrayerName, highlightedPrayerTime)
+                // Notification de secours : le one-shot exact est la voie
+                // principale ; ce chemin ne couvre que les rares ticks qui
+                // tombent < 2 s après l'heure (dédup partagée en dessous).
+                if (msSincePrayer < prayerNotificationFallbackMs) {
+                    _emitPrayerNotification(highlightedPrayerName, highlightedPrayerTime)
                 }
                 return
             }
         }
     }
 
+    // Émission + dédup centralisées. Clé = "Nom|HH:mm" (pas seulement
+    // l'heure) : deux prières différentes au même HH:mm ne s'avalent pas
+    // mutuellement. Réinitialisée au changement de jour (checkForDayRollover)
+    // et par clearMosqueState().
+    function _emitPrayerNotification(prayerName, prayerTime) {
+        const key = prayerName + "|" + prayerTime
+        if (lastPlayedPrayerTime === key) return
+        lastPlayedPrayerTime = key
+        prayerStarted(prayerName, prayerTime)
+    }
+
+    // Ré-arme le one-shot sur l'échéance EXACTE nextPrayerDate - now.
+    function schedulePrayerNotification() {
+        if (!nextPrayerName || !nextPrayerTime) {
+            prayerNotificationTimer.stop()
+            return
+        }
+        const delayMs = nextPrayerDate - _now()
+        if (delayMs <= 0) {
+            prayerNotificationTimer.stop()
+            return
+        }
+        prayerNotificationTimer.interval = delayMs
+        prayerNotificationTimer.restart()
+    }
+
+    // Fire du one-shot : re-vérifie la fenêtre active + la dédup AVANT
+    // d'émettre (le tick peut avoir dérivé, ou le fallback highlight a
+    // déjà joué la même clé).
+    function emitDuePrayerNotification() {
+        if (!nextPrayerName || !nextPrayerTime) return
+        // Ordre d soustraction : `QDateTime - Date` arithmétique OK ;
+        // `Date - QDateTime` rend NaN côté JS → les deux gardes passeraient
+        // et la notif sortirait hors fenêtre. On garde l'ordre prouvé.
+        const elapsedMs = -(nextPrayerDate - _now())
+        if (elapsedMs < 0 || elapsedMs >= prayerHighlightWindowMs) return
+        _emitPrayerNotification(nextPrayerName, nextPrayerTime)
+    }
+
+    // Minuit passé : re-stampe le jour, remet la dédup à zéro, recompose
+    // (substitution Jumua du vendredi) et redéclenche un fetch réseau.
+    function checkForDayRollover() {
+        if (!lastPrayerDataDay) return
+        const today = _now().toDateString()
+        if (today === lastPrayerDataDay) return
+        lastPrayerDataDay = today
+        lastPlayedPrayerTime = ""
+        refreshFromCurrentDailyTimes()
+        pFetcher.fetchNextPrayer()
+    }
+
+    // Reset complet à l' changement de mosquée : l'état affiché de
+    // l'ancienne mosquée ne doit pas persister pendant le nouveau fetch,
+    // et la dédup notifications repart à zéro (nouvelle grille horaire).
+    function clearMosqueState() {
+        mosqueName = ""
+        rawConfTimes = []
+        rawConfShuruq = ""
+        dailyPrayerTimes = []
+        dailyPrayerJumua = ""
+        dailyPrayerJumua2 = ""
+        nextPrayerName = ""
+        nextPrayerTime = ""
+        countdownText = ""
+        announcements = []
+        _announcementsJson = ""
+        lastPlayedPrayerTime = ""
+        lastPrayerDataDay = ""
+        prayerNotificationTimer.stop()
+        clearWeatherState()
+    }
+
     // === Lifecycle ===
     signal prayerStarted(string prayerName, string prayerTime)
 
     Component.onCompleted: {
-        lastCountdownTickMs = Date.now()
+        lastCountdownTickMs = _nowMs()
         // Bump schema version : purger le payload conf obsolète pour qu'il
         // ne traîne pas dans KConfig jusqu'à un futur fetch valide. Les
         // clés méteo/annonces expirent par TTL.

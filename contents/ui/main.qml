@@ -108,6 +108,7 @@ PlasmoidItem {
             // pour les cas où l'URL change hors d'une action utilisateur
             // (ex: import de config, modification via plasma-discover).
             backend.pFetcher.abortActiveRequests()
+            backend.clearMosqueState()
             backend.pFetcher.clearAnnouncementsCache()
             backend.pFetcher.fetchNextPrayer()
         }
@@ -130,7 +131,7 @@ PlasmoidItem {
     onVisibleChanged: {
         backend.timersActive = visible
         if (visible) {
-            backend.lastCountdownTickMs = Date.now()
+            backend.lastCountdownTickMs = backend._nowMs()
             backend.handleWakeOrClockJump()
             backend.recalculateCountdown()
             backend.updatePrayerHighlight()
