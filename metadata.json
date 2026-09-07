@@ -1,0 +1,16 @@
+{
+  "KPlugin": {
+    "Authors": [{"Name": "ta"}],
+    "Category": "Utilities",
+    "Description": "Mawaqit widget natif pour KDE Plasma",
+    "EnabledByDefault": true,
+    "Icon": "mawaqit-native",
+    "Id": "org.kde.plasma.mawaqit.native",
+    "License": "MIT",
+    "Name": "Mawaqit Native",
+    "Version": "0.1.0",
+    "Website": "https://mawaqit.net"
+  },
+  "KPackageStructure": "Plasma/Applet",
+  "X-Plasma-API-Minimum-Version": "6.0"
+}

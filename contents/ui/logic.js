@@ -1,0 +1,403 @@
+.pragma library
+
+const MAWAQIT_URL_RE = /^https:\/\/(?:www\.)?mawaqit\.net\/[A-Za-z]{2}(?:\/|$)([^/?#]+)/i
+const DEFAULT_CACHE_TTL_MS = 24 * 60 * 60 * 1000
+const DEFAULT_WEATHER_CACHE_TTL_MS = 45 * 60 * 1000
+const DEFAULT_MAX_RETRY_COUNT = 3
+const MAX_ANNOUNCEMENTS = 20
+const MAX_ANNOUNCEMENT_TEXT_LENGTH = 1200
+const MAX_HTML_PARSE_BYTES = 2 * 1024 * 1024  // 2MB cap, DoS defense
+const MAX_SEARCH_INPUT_LENGTH = 256
+const MAX_SEARCH_RESULTS = 25
+const MAX_SEARCH_RESULT_TEXT_LENGTH = 160
+// Cap conf cache payload. Normal responses are <10KB. 256KB leaves headroom
+// for unusual mosque pages (many announcements) but blocks a pathological
+// response from filling the config file / disk.
+const MAX_CONF_DATA_BYTES = 256 * 1024
+const TIME_RE = /^\d{1,2}:\d{2}$/
+const SAFE_SEARCH_RE = /^[A-Za-z0-9 \-'’àâäéèêëïîôöùûüçÀÂÄÉÈÊËÏÎÔÖÙÛÜÇ]+$/
+
+function normalizeMawaqitUrl(raw, fallbackUrl) {
+    const text = (raw || "").trim()
+    if (!text) return fallbackUrl || ""
+    return text.indexOf("http://") === 0 || text.indexOf("https://") === 0 ? text : "https://" + text
+}
+
+function isValidMawaqitUrl(raw) {
+    const url = normalizeMawaqitUrl(raw, "")
+    return MAWAQIT_URL_RE.test(url)
+}
+
+function extractSlugFromMawaqitUrl(raw) {
+    const url = normalizeMawaqitUrl(raw, "")
+    const match = url.match(MAWAQIT_URL_RE)
+    return match && match[1] ? match[1] : ""
+}
+
+function buildSearchApiUrl(slug) {
+    return "https://mawaqit.net/api/2.0/mosque/search?word=" + encodeURIComponent(slug)
+}
+
+function buildWeatherApiUrl(mosqueUuid) {
+    if (!mosqueUuid) return ""
+    return "https://mawaqit.net/api/2.0/mosque/" + encodeURIComponent(mosqueUuid) + "/weather"
+}
+
+// Extract the mosque UUID from the mawaqit page HTML.
+// mawaqit embeds it in the weather div's data-remote attribute:
+//   <div id="weather" data-remote="/api/2.0/mosque/UUID/weather">
+const MOSQUE_UUID_RE = /\/api\/2\.0\/mosque\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/weather/i
+function extractMosqueUuid(html) {
+    if (!html) return ""
+    const m = html.match(MOSQUE_UUID_RE)
+    return m && m[1] ? m[1] : ""
+}
+
+// Parse mawaqit's weather payload:
+//   {"temperature":23,"unit":"C","feeling":"hot","icon":"cloudy"}
+// Returns { temp_C, weatherDesc, icon } in the shape the fetcher expects.
+function parseMawaqitWeather(data) {
+    if (!data || typeof data !== "object") return null
+    const temp = Number(data.temperature)
+    if (!Number.isFinite(temp)) return null
+    const icon = (data.icon || "").toString()
+    const feeling = (data.feeling || "").toString()
+    return {
+        temp_C: String(temp),
+        weatherDesc: feeling ? [{ value: feeling }] : [],
+        icon: icon,
+    }
+}
+
+// Map mawaqit icon name → Plasma icon name.
+// mawaqit returns short English tokens: sunny, cloudy, rainy, etc.
+const MAWAQIT_ICON_MAP = {
+    "sunny":            "weather-clear",
+    "clear":            "weather-clear",
+    "night-clear":      "weather-clear-night",
+    "partly-cloudy":    "weather-few-clouds",
+    "few-clouds":       "weather-few-clouds",
+    "cloudy":           "weather-clouds",
+    "overcast":         "weather-overcast",
+    "rain":             "weather-showers",
+    "showers":          "weather-showers",
+    "drizzle":          "weather-showers",
+    "snow":             "weather-snow",
+    "thunder":          "weather-storm",
+    "thunderstorm":     "weather-storm",
+    "storm":            "weather-storm",
+    "fog":              "weather-fog",
+    "mist":             "weather-fog",
+    "hail":             "weather-storm",
+}
+function mapMawaqitWeatherIcon(icon) {
+    const key = (icon || "").toString().toLowerCase().trim()
+    if (MAWAQIT_ICON_MAP[key]) return MAWAQIT_ICON_MAP[key]
+    // Unknown: fall back to description-based matcher
+    return mapWeatherDescToIcon(key)
+}
+
+function buildMobilePageUrl(rawUrl, locale, slug) {
+    const lang = ((locale || "fr").trim() || "fr").toLowerCase()
+    if (slug) {
+        return "https://mawaqit.net/" + lang + "/m/" + encodeURIComponent(slug)
+    }
+    const normalized = normalizeMawaqitUrl(rawUrl || "", "")
+    const match = normalized.match(/^https:\/\/(?:www\.)?mawaqit\.net\/([A-Za-z]{2})\/([^/?#]+)/i)
+    if (!match) return ""
+    return "https://mawaqit.net/" + match[1].toLowerCase() + "/m/" + match[2]
+}
+
+function isSafeSearchInput(raw) {
+    if (typeof raw !== "string") return false
+    if (raw.length === 0 || raw.length > MAX_SEARCH_INPUT_LENGTH) return false
+    // Reject control chars (CR/LF/NUL/TAB/etc.)
+    if (/[\x00-\x1F\x7F]/.test(raw)) return false
+    return SAFE_SEARCH_RE.test(raw)
+}
+
+function sanitizeSearchResults(raw) {
+    if (!Array.isArray(raw)) return []
+    const items = []
+    for (let i = 0; i < raw.length && items.length < MAX_SEARCH_RESULTS; ++i) {
+        const item = raw[i]
+        if (!item || typeof item !== "object") continue
+        const slug = (item.slug || "").toString()
+            .trim()
+            .replace(/[^A-Za-z0-9._~-]/g, "")
+            .slice(0, MAX_SEARCH_RESULT_TEXT_LENGTH)
+        if (!slug) continue
+        items.push({
+            name: (item.name || "").toString().trim().slice(0, MAX_SEARCH_RESULT_TEXT_LENGTH),
+            slug: slug,
+            localisation: (item.localisation || "").toString().trim().slice(0, MAX_SEARCH_RESULT_TEXT_LENGTH)
+        })
+    }
+    return items
+}
+
+function normalizeAnnouncements(raw) {
+    if (!Array.isArray(raw)) return []
+    const items = []
+    for (let i = 0; i < raw.length; ++i) {
+        if (items.length >= MAX_ANNOUNCEMENTS) break
+        const item = raw[i] || {}
+        const title = (item.title || "").trim().slice(0, MAX_ANNOUNCEMENT_TEXT_LENGTH)
+        const content = (item.content || "").trim().slice(0, MAX_ANNOUNCEMENT_TEXT_LENGTH)
+        const image = (item.image || "").trim()
+        const isDesktop = item.isDesktop !== false
+        if (!isDesktop || (!title && !content && !image)) continue
+        items.push({
+            id: item.id || i,
+            title: title,
+            content: content,
+            image: image,
+            updated: item.updated || ""
+        })
+    }
+    return items
+}
+
+function extractConfFromSearchResponse(responseText, expectedSlug) {
+    if (!responseText) return null
+    try {
+        const data = JSON.parse(responseText)
+        if (!Array.isArray(data) || data.length === 0) return null
+        let picked = data[0]
+        if (expectedSlug) {
+            picked = null
+            for (let i = 0; i < data.length; ++i) {
+                if ((data[i].slug || "") === expectedSlug) {
+                    picked = data[i]
+                    break
+                }
+            }
+            if (!picked) return null
+        }
+        return {
+            name: picked.name || "",
+            city: picked.localisation || "",
+            times: Array.isArray(picked.times) ? picked.times : [],
+            jumua: picked.jumua || "",
+            jumua2: picked.jumua2 || "",
+            slug: picked.slug || expectedSlug,
+            mosqueUuid: picked.uuid || "",
+            announcements: []
+        }
+    } catch (e) {
+        return null
+    }
+}
+
+// Compose the visible 6-slot prayer list for a single day from the raw
+// API payload. Pure: no clock, no state lookup. Caller decides whether
+// to apply the Friday Jumua substitution (typically when isFriday(date)
+// is true AND the mosque publishes a Jumua time).
+//
+//   times:   string[]   e.g. ['05:30','06:15','13:00','16:00','19:30','21:00']
+//            5 or 6 entries (5 = no shuruq in times[1], 6 = shuruq is times[1])
+//   shuruq:  string     e.g. '06:15'  used to fill slot 1 if times has 5
+//   jumua:   string     optional 'HH:MM', replaces slot 2 (Dhuhr) when present
+//   isFriday: boolean   when true, slot 2 is replaced by `jumua`
+//
+// Returns: string[6] in order [Fajr, Shuruq, Dhuhr|Jumua, Asr, Maghrib, Isha]
+//          or [] if times has fewer than 5 entries.
+function mapDailyPrayerTimes(times, shuruq, jumua, isFriday) {
+    const arr = Array.isArray(times) ? times : []
+    if (arr.length >= 6) {
+        const out = [arr[0], arr[1], arr[2], arr[3], arr[4], arr[5]]
+        if (isFriday && jumua) out[2] = jumua
+        return out
+    }
+    if (arr.length >= 5) {
+        const out = [arr[0], shuruq || "", arr[1], arr[2], arr[3], arr[4]]
+        if (isFriday && jumua) out[2] = jumua
+        return out
+    }
+    return []
+}
+
+function isFriday(date) {
+    return (date || new Date()).getDay() === 5
+}
+
+function computeNextPrayer(dailyPrayerTimes, nowDate) {
+    if (!dailyPrayerTimes || dailyPrayerTimes.length < 6) {
+        return null
+    }
+    for (let j = 0; j < 6; ++j) {
+        if (!isValidTime(dailyPrayerTimes[j])) return null
+    }
+    const now = nowDate || new Date()
+    for (let i = 0; i < 6; ++i) {
+        const candidate = timeToDate(dailyPrayerTimes[i], false)
+        if (candidate > now) {
+            return { index: i, time: dailyPrayerTimes[i], date: candidate }
+        }
+    }
+    return { index: 0, time: dailyPrayerTimes[0], date: timeToDate(dailyPrayerTimes[0], true) }
+}
+
+function isValidTime(hhmm) {
+    if (!TIME_RE.test(hhmm || "")) return false
+    const parts = hhmm.split(":")
+    const hour = Number(parts[0])
+    const minute = Number(parts[1])
+    return hour >= 0 && hour <= 23 && minute >= 0 && minute <= 59
+}
+
+function timeToDate(hhmm, addDay) {
+    if (!hhmm) return new Date();
+    const parts = hhmm.split(":")
+    const d = new Date()
+    d.setSeconds(0)
+    d.setMilliseconds(0)
+    d.setHours(Number(parts[0]), Number(parts[1]), 0, 0)
+    if (addDay) {
+        d.setDate(d.getDate() + 1)
+    }
+    return d
+}
+
+function extractJsonObjectAt(html, startIndex) {
+    if (startIndex < 0 || startIndex >= html.length) return null
+    let depth = 0
+    let inString = false
+    let escaped = false
+    let begin = -1
+    let bytesScanned = 0
+    for (let i = startIndex; i < html.length; ++i) {
+        bytesScanned += 1
+        // DoS defense: bail if we scan past the cap without closing the object
+        if (bytesScanned > MAX_HTML_PARSE_BYTES) return null
+        // Early-exit: </script> closes the marker block
+        if (i + 9 <= html.length && html[i] === "<" &&
+            html[i+1] === "/" && html[i+2] === "s" && html[i+3] === "c" &&
+            html[i+4] === "r" && html[i+5] === "i" && html[i+6] === "p" &&
+            html[i+7] === "t" && html[i+8] === ">") {
+            if (depth === 0) return null  // nothing opened yet
+            break
+        }
+        const ch = html[i]
+        if (inString) {
+            if (escaped) { escaped = false; continue; }
+            if (ch === "\\") { escaped = true; continue; }
+            if (ch === "\"") { inString = false; }
+            continue
+        }
+        if (ch === "\"") { inString = true; continue; }
+        if (ch === "{") {
+            if (depth === 0) begin = i
+            depth++
+            continue
+        }
+        if (ch === "}") {
+            depth--
+            if (depth === 0 && begin >= 0) return html.slice(begin, i + 1)
+        }
+    }
+    return null
+}
+
+function extractConfData(html) {
+    if (!html) return null
+    // Cap input size before scanning
+    const capped = html.length > MAX_HTML_PARSE_BYTES ? html.slice(0, MAX_HTML_PARSE_BYTES) : html
+    const markers = ["let confData =", "var confData =", "const confData ="]
+    for (let i = 0; i < markers.length; ++i) {
+        const marker = markers[i]
+        const markerIndex = capped.indexOf(marker)
+        if (markerIndex < 0) continue
+        const objectStart = capped.indexOf("{", markerIndex + marker.length)
+        if (objectStart < 0) continue
+        const jsonBlock = extractJsonObjectAt(capped, objectStart)
+        if (!jsonBlock) continue
+        try {
+            const conf = JSON.parse(jsonBlock)
+            if (conf && typeof conf === "object") {
+                conf.mosqueUuid = extractMosqueUuid(capped)
+            }
+            return conf
+        } catch (e) {}
+    }
+    return null
+}
+
+function extractAnnouncementsFromHtml(html) {
+    const conf = extractConfData(html)
+    if (!conf) return []
+    return normalizeAnnouncements(conf.announcements)
+}
+
+function isSafeRemoteImageUrl(raw) {
+    const value = (raw || "").trim()
+    if (!value) return false
+    if (value.length > 2048) return false
+    if (/^(?:javascript|data|file):/i.test(value)) return false
+    // Allowlist mawaqit.net (et ses sous-domaines images./assets./cdn.)
+    return /^https:\/\/(?:[\w-]+\.)?mawaqit\.net\//i.test(value)
+}
+
+// Order matters: more specific patterns first.
+const WEATHER_DESC_PATTERNS = [
+    [/partly cloudy/i, "weather-few-clouds"],
+    [/overcast/i,      "weather-overcast"],
+    [/clear|sunny/i,   "weather-clear"],
+    [/thunder|storm/i, "weather-storm"],
+    [/rain|drizzle/i,  "weather-showers"],
+    [/snow/i,          "weather-snow"],
+    [/fog|mist/i,      "weather-fog"],
+    [/cloudy/i,        "weather-clouds"],
+]
+
+function mapWeatherDescToIcon(desc) {
+    const value = (desc || "").toString()
+    for (let i = 0; i < WEATHER_DESC_PATTERNS.length; i++) {
+        if (WEATHER_DESC_PATTERNS[i][0].test(value)) return WEATHER_DESC_PATTERNS[i][1]
+    }
+    return "weather-few-clouds"
+}
+
+function capConfDataForCache(conf) {
+    // Single error sentinel: null. Caller gates on `if (capped === null) return`
+    // pour ne pas écrire une string vide qui écraserait un cache valide.
+    // (Avant : "" pour input invalide, null pour payload > cap. Le caller
+    // ratait le cas "" et stampait un cache vide sur disque.)
+    if (!conf || typeof conf !== "object") return null
+    let json = null
+    try {
+        json = JSON.stringify(conf)
+    } catch (e) {
+        return null
+    }
+    if (typeof json !== "string" || json.length === 0) return null
+    if (json.length > MAX_CONF_DATA_BYTES) return null
+    return json
+}
+
+function sanitizeWeatherForCache(current) {
+    if (!current || typeof current !== "object") return null
+    return {
+        temp_C: typeof current.temp_C === "string" ? current.temp_C : String(current.temp_C || ""),
+        weatherDesc: Array.isArray(current.weatherDesc) ? current.weatherDesc : [],
+        icon: typeof current.icon === "string" ? current.icon : ""
+    }
+}
+
+function tryReadWeatherCache(settings, cityKey, schemaVersion, ttlMs) {
+    if (!settings) return null
+    const raw = settings.cachedWeatherData
+    if (!raw) return null
+    const tsSec = Number(settings.cachedWeatherDataTs || 0)
+    const version = Number(settings.cachedWeatherDataVersion || 0)
+    // Canonical key: cachedWeatherUuid. Legacy field cachedWeatherCity also
+    // held a UUID since the mawaqit per-mosque weather API migration —
+    // we keep reading it for backward compat. Schema version bump
+    // invalidates entries written by the old city-keyed wttr.in path.
+    const cachedKey = settings.cachedWeatherUuid || settings.cachedWeatherCity || ""
+    const nowSec = Math.floor(Date.now() / 1000)
+    const ageMs = Math.max(0, (nowSec - tsSec) * 1000)
+    const fresh = version === schemaVersion && cachedKey === cityKey && ageMs <= ttlMs
+    if (cachedKey !== cityKey) return null
+    try { return { data: JSON.parse(raw), fresh: fresh } } catch (e) { return null }
+}

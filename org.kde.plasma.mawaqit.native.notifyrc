@@ -1,0 +1,13 @@
+[Global]
+Name=Mawaqit Native
+Name[fr]=Mawaqit Native
+Comment=Prayer time notifications for Mawaqit
+Comment[fr]=Notifications d'heure de prière Mawaqit
+IconName=mawaqit-native
+
+[Event/prayer-time]
+Name=Prayer time
+Name[fr]=Heure de la prière
+Comment=Prayer time has arrived
+Comment[fr]=C'est l'heure de la prière
+Action=Popup

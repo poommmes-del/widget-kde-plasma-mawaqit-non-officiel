@@ -1,0 +1,161 @@
+import QtQuick
+import QtMultimedia
+import org.kde.plasma.core as PlasmaCore
+import org.kde.plasma.plasmoid
+import org.kde.notification as KNotif
+import "logic.js" as Logic
+
+PlasmoidItem {
+    id: root
+
+    Plasmoid.backgroundHints: PlasmaCore.Types.DefaultBackground
+
+    // === Backend (state + fetcher + cache) ===
+    MawaqitBackend {
+        id: backend
+    }
+
+    // === Propriétés redirigées vers le backend (vues inchangées) ===
+    readonly property alias mosqueName: backend.mosqueName
+    readonly property alias dailyPrayerTimes: backend.dailyPrayerTimes
+    readonly property alias dailyPrayerJumua: backend.dailyPrayerJumua
+    readonly property alias dailyPrayerJumua2: backend.dailyPrayerJumua2
+    readonly property alias jumuaLabel: backend._jumuaLabel
+    readonly property alias nextPrayerName: backend.nextPrayerName
+    readonly property alias nextPrayerTime: backend.nextPrayerTime
+    readonly property alias nextPrayerDate: backend.nextPrayerDate
+    readonly property alias countdownText: backend.countdownText
+    readonly property alias prayerHighlightActive: backend.prayerHighlightActive
+    readonly property alias highlightedPrayerName: backend.highlightedPrayerName
+    readonly property alias highlightedPrayerTime: backend.highlightedPrayerTime
+    readonly property alias temperature: backend.temperature
+    readonly property alias weatherIconName: backend.weatherIconName
+    readonly property alias weatherFeeling: backend.weatherFeeling
+    readonly property alias mosqueUuid: backend.mosqueUuid
+    readonly property alias announcements: backend.announcements
+    readonly property alias statusText: backend.statusText
+    readonly property alias isLoading: backend.isLoading
+    readonly property alias prayerLabels: backend.prayerLabels
+    readonly property alias prayerIcons: backend.prayerIcons
+    readonly property alias cacheTtlMs: backend.cacheTtlMs
+    readonly property alias weatherCacheTtlMs: backend.weatherCacheTtlMs
+    readonly property alias maxRetryCount: backend.maxRetryCount
+
+    // === Notification KDE native + son ===
+    KNotif.Notification {
+        id: prayerNotification
+        eventId: "notification"
+        componentName: "plasma_workspace"
+        title: i18n("Heure de la prière")
+        text: ""
+        iconName: "mawaqit-native"
+    }
+    // MediaPlayer est lazy : on n'instancie le pipeline audio qu'à partir du
+    // moment où l'utilisateur active le son. Sinon QtMultimedia alloue des
+    // handles et un thread de mixage pour rien.
+    Loader {
+        id: prayerSoundLoader
+        active: Plasmoid.configuration.enableSound
+        sourceComponent: MediaPlayer {
+            id: prayerSound
+            audioOutput: AudioOutput {}
+            source: "file:///usr/share/sounds/freedesktop/stereo/message-new-instant.oga"
+        }
+    }
+    function playPrayerSound() {
+        if (Plasmoid.configuration.enableSound && prayerSoundLoader.item) {
+            prayerSoundLoader.item.play()
+        }
+    }
+
+    // === UI state ===
+    property bool showConfig: false
+    property bool showAnnouncementsPanel: false
+
+    // === Méthodes deleguées au backend (pures, sans réseau) ===
+    function configuredLocale() { return backend.configuredLocale() }
+    function currentSlug() { return backend.currentSlug() }
+    function hasValidTargetUrl() { return backend.hasValidTargetUrl() }
+    function hasUsablePrayerData() { return backend.hasUsablePrayerData() }
+    function mobilePageUrl() { return backend.mobilePageUrl() }
+    function setTargetUrl(url) { backend.setTargetUrl(url) }
+    function prayerLabel(index) { return backend.prayerLabel(index) }
+    // Network-side helpers used by HeaderBar binding — vont direct au fetcher
+    // pour éviter un indirection supplémentaire.
+    function isRefreshOnCooldown() { return backend.pFetcher.isRefreshOnCooldown() }
+    function markRefreshClick() { backend.pFetcher.markRefreshClick() }
+    function fetchNextPrayer() { backend.pFetcher.fetchNextPrayer() }
+
+    // === Signal prière → notification + son (gated par config) ===
+    Connections {
+        target: backend
+        function onPrayerStarted(prayerName, prayerTime) {
+            if (Plasmoid.configuration.enableNotifications) {
+                prayerNotification.text = i18n("C'est l'heure de %1 (%2)", prayerName, prayerTime)
+                prayerNotification.sendEvent()
+            }
+            if (Plasmoid.configuration.enableSound) {
+                playPrayerSound()
+            }
+        }
+    }
+
+    // === Redirection changements config plasmoid ===
+    Connections {
+        target: Plasmoid.configuration
+        function onTargetUrlChanged() {
+            // setTargetUrl() a déjà abort + clear + fetch — ici on s'aligne
+            // pour les cas où l'URL change hors d'une action utilisateur
+            // (ex: import de config, modification via plasma-discover).
+            backend.pFetcher.abortActiveRequests()
+            backend.pFetcher.clearAnnouncementsCache()
+            backend.pFetcher.fetchNextPrayer()
+        }
+        function onEnableWeatherChanged() {
+            if (!Plasmoid.configuration.enableWeather) {
+                // Route through fetcher so the weatherTimeoutTimer is also
+                // stopped — otherwise it fires later and stamps
+                // "Météo : timeout réseau" on a UI we just cleared.
+                backend.pFetcher.abortWeatherRequest()
+                backend.clearWeatherState()
+                return
+            }
+            if (backend.mosqueName && backend.dailyPrayerTimes.length === 6) {
+                backend.pFetcher.fetchNextPrayer()
+            }
+        }
+    }
+
+    // === Cycle de vie visuel ===
+    onVisibleChanged: {
+        backend.timersActive = visible
+        if (visible) {
+            backend.lastCountdownTickMs = Date.now()
+            backend.handleWakeOrClockJump()
+            backend.recalculateCountdown()
+            backend.updatePrayerHighlight()
+        }
+    }
+
+    // === Reset UI à la fermeture du panneau ===
+    Connections {
+        target: root
+        function onExpandedChanged() {
+            if (!root.expanded) {
+                showConfig = false
+                showAnnouncementsPanel = false
+                if (fullRepresentation && fullRepresentation.resetInternalPanels) {
+                    fullRepresentation.resetInternalPanels()
+                }
+            }
+        }
+    }
+
+    // === Représentations ===
+    compactRepresentation: CompactView {
+        rootNode: root
+    }
+    fullRepresentation: FullView {
+        rootNode: root
+    }
+}

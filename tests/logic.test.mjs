@@ -1,0 +1,484 @@
+import fs from "node:fs";
+import vm from "node:vm";
+import assert from "node:assert/strict";
+
+const logicPath = new URL("../contents/ui/logic.js", import.meta.url);
+const source = fs.readFileSync(logicPath, "utf8").replace(/^\.pragma library\s*/m, "");
+const context = {};
+vm.createContext(context);
+vm.runInContext(source, context, { filename: "logic.js" });
+
+// Functions and var declarations are accessible on the vm context.
+// Top-level const/let bindings are not, so we fetch them via runInContext.
+function getConst(name) {
+    return vm.runInContext(name, context)
+}
+const {
+  extractConfFromSearchResponse,
+  mapDailyPrayerTimes,
+  computeNextPrayer,
+  isFriday,
+  isValidMawaqitUrl,
+  extractSlugFromMawaqitUrl,
+  extractConfData,
+  extractMosqueUuid,
+  parseMawaqitWeather,
+  normalizeAnnouncements,
+  isSafeRemoteImageUrl,
+  isSafeSearchInput,
+  sanitizeSearchResults,
+  sanitizeWeatherForCache,
+  mapWeatherDescToIcon,
+  mapMawaqitWeatherIcon,
+  buildWeatherApiUrl,
+  buildMobilePageUrl,
+  extractJsonObjectAt,
+  tryReadWeatherCache,
+  capConfDataForCache,
+} = context;
+const DEFAULT_CACHE_TTL_MS = getConst("DEFAULT_CACHE_TTL_MS")
+const DEFAULT_WEATHER_CACHE_TTL_MS = getConst("DEFAULT_WEATHER_CACHE_TTL_MS")
+const DEFAULT_MAX_RETRY_COUNT = getConst("DEFAULT_MAX_RETRY_COUNT")
+const MAX_ANNOUNCEMENTS = getConst("MAX_ANNOUNCEMENTS")
+const MAX_ANNOUNCEMENT_TEXT_LENGTH = getConst("MAX_ANNOUNCEMENT_TEXT_LENGTH")
+const MAX_HTML_PARSE_BYTES = getConst("MAX_HTML_PARSE_BYTES")
+const MAX_SEARCH_INPUT_LENGTH = getConst("MAX_SEARCH_INPUT_LENGTH")
+const MAX_SEARCH_RESULTS = getConst("MAX_SEARCH_RESULTS")
+const MAX_SEARCH_RESULT_TEXT_LENGTH = getConst("MAX_SEARCH_RESULT_TEXT_LENGTH")
+const MAX_CONF_DATA_BYTES = getConst("MAX_CONF_DATA_BYTES")
+
+assert.equal(typeof extractConfFromSearchResponse, "function");
+assert.equal(typeof mapDailyPrayerTimes, "function");
+assert.equal(typeof computeNextPrayer, "function");
+assert.equal(typeof isValidMawaqitUrl, "function");
+assert.equal(typeof extractSlugFromMawaqitUrl, "function");
+assert.equal(typeof extractConfData, "function");
+assert.equal(typeof normalizeAnnouncements, "function");
+assert.equal(typeof isSafeRemoteImageUrl, "function");
+assert.equal(typeof isSafeSearchInput, "function");
+assert.equal(typeof sanitizeSearchResults, "function");
+assert.equal(typeof sanitizeWeatherForCache, "function");
+
+let passed = 0
+function check(name, fn) {
+    try {
+        fn()
+        console.log("  ✓ " + name)
+        passed++
+    } catch (e) {
+        console.error("  ✗ " + name + ": " + e.message)
+        process.exit(1)
+    }
+}
+
+check("extractConfFromSearchResponse picks expected slug", () => {
+    const payload = JSON.stringify([
+        { slug: "other", name: "Other", localisation: "Paris", times: ["01:00"], jumua: "13:00" },
+        { slug: "target", name: "Target", localisation: "Lyon", times: ["04:00", "05:30", "12:30", "15:45", "18:20", "19:50"], jumua: "13:10", jumua2: "14:00", uuid: "102c2ea0-2f65-4f71-adba-d562a487c021" },
+    ]);
+    const conf = extractConfFromSearchResponse(payload, "target")
+    assert.equal(conf.slug, "target")
+    assert.equal(conf.name, "Target")
+    assert.equal(conf.city, "Lyon")
+    assert.equal(conf.times.length, 6)
+    assert.equal(conf.jumua, "13:10")
+    assert.equal(conf.jumua2, "14:00")
+    assert.equal(conf.mosqueUuid, "102c2ea0-2f65-4f71-adba-d562a487c021")
+})
+
+check("extractConfFromSearchResponse absent jumua2 defaults empty", () => {
+    const payload = JSON.stringify([
+        { slug: "t", name: "T", localisation: "L", times: ["04:00", "05:30", "12:30", "15:45", "18:20", "19:50"], jumua: "13:10" },
+    ]);
+    const conf = extractConfFromSearchResponse(payload, "t")
+    assert.equal(conf.jumua, "13:10")
+    assert.equal(conf.jumua2, "")
+})
+
+check("mapDailyPrayerTimes 6 entries", () => {
+    const mapped = mapDailyPrayerTimes(["04:00", "05:30", "12:30", "15:45", "18:20", "19:50"], "")
+    assert.deepEqual(Array.from(mapped), ["04:00", "05:30", "12:30", "15:45", "18:20", "19:50"])
+})
+
+check("mapDailyPrayerTimes 5 entries with shuruq", () => {
+    const mapped = mapDailyPrayerTimes(["04:00", "12:30", "15:45", "18:20", "19:50"], "05:30")
+    assert.deepEqual(Array.from(mapped), ["04:00", "05:30", "12:30", "15:45", "18:20", "19:50"])
+})
+
+check("mapDailyPrayerTimes Friday substitutes Jumua for Dhuhr", () => {
+    // 6-slot path: index 2 (Dhuhr) replaced by jumua on Friday
+    const mapped = mapDailyPrayerTimes(
+        ["04:00", "05:30", "12:30", "15:45", "18:20", "19:50"],
+        "", "13:10", true
+    )
+    assert.deepEqual(Array.from(mapped), ["04:00", "05:30", "13:10", "15:45", "18:20", "19:50"])
+})
+
+check("mapDailyPrayerTimes Friday no jumua keeps Dhuhr", () => {
+    const mapped = mapDailyPrayerTimes(
+        ["04:00", "05:30", "12:30", "15:45", "18:20", "19:50"],
+        "", "", true
+    )
+    assert.deepEqual(Array.from(mapped), ["04:00", "05:30", "12:30", "15:45", "18:20", "19:50"])
+})
+
+check("mapDailyPrayerTimes non-Friday ignores jumua", () => {
+    const mapped = mapDailyPrayerTimes(
+        ["04:00", "05:30", "12:30", "15:45", "18:20", "19:50"],
+        "", "13:10", false
+    )
+    assert.deepEqual(Array.from(mapped), ["04:00", "05:30", "12:30", "15:45", "18:20", "19:50"])
+})
+
+check("mapDailyPrayerTimes Friday 5-slot path substitutes", () => {
+    // 5-slot path: shuruq injected at index 1, then Dhuhr at index 2 replaced
+    const mapped = mapDailyPrayerTimes(
+        ["04:00", "12:30", "15:45", "18:20", "19:50"], "05:30", "13:10", true
+    )
+    assert.deepEqual(Array.from(mapped), ["04:00", "05:30", "13:10", "15:45", "18:20", "19:50"])
+})
+
+check("mapDailyPrayerTimes non-array times returns []", () => {
+    assert.deepEqual(Array.from(mapDailyPrayerTimes(null, "")), [])
+    assert.deepEqual(Array.from(mapDailyPrayerTimes(undefined, "")), [])
+    assert.deepEqual(Array.from(mapDailyPrayerTimes("not-array", "")), [])
+})
+
+check("isValidMawaqitUrl accepts valid URL", () => {
+    assert.equal(isValidMawaqitUrl("https://mawaqit.net/fr/mosqueederueil"), true)
+    assert.equal(isValidMawaqitUrl("https://example.com/fr/mosque"), false)
+    assert.equal(extractSlugFromMawaqitUrl("https://mawaqit.net/fr/mosqueederueil"), "mosqueederueil")
+})
+
+check("extractConfFromSearchResponse empty array returns null", () => {
+    const conf = extractConfFromSearchResponse("[]", "x")
+    assert.equal(conf, null)
+})
+
+check("extractConfFromSearchResponse slug mismatch returns null", () => {
+    const payload = JSON.stringify([
+        { slug: "other", name: "Other", localisation: "Paris", times: ["04:00", "05:30", "12:30", "15:45", "18:20", "19:50"] },
+    ])
+    const conf = extractConfFromSearchResponse(payload, "target")
+    assert.equal(conf, null)
+})
+
+check("computeNextPrayer all empty returns null", () => {
+    const next = computeNextPrayer(["", "", "", "", "", ""], new Date())
+    assert.equal(next, null)
+})
+
+check("computeNextPrayer invalid time returns null", () => {
+    const next = computeNextPrayer(["04:00", "05:30", "99:99", "15:45", "18:20", "19:50"], new Date())
+    assert.equal(next, null)
+})
+
+check("default TTLs are positive", () => {
+    assert.equal(DEFAULT_CACHE_TTL_MS > 0, true)
+    assert.equal(DEFAULT_WEATHER_CACHE_TTL_MS > 0, true)
+    assert.equal(DEFAULT_MAX_RETRY_COUNT >= 1, true)
+    assert.equal(MAX_HTML_PARSE_BYTES > 0, true)
+    assert.equal(MAX_SEARCH_INPUT_LENGTH > 0, true)
+    assert.equal(MAX_SEARCH_RESULTS > 0, true)
+    assert.equal(MAX_SEARCH_RESULT_TEXT_LENGTH > 0, true)
+})
+
+check("computeNextPrayer at 10:00 returns Dhuhr", () => {
+    const now = new Date()
+    now.setHours(10, 0, 0, 0)
+    const next = computeNextPrayer(["04:00", "05:30", "12:30", "15:45", "18:20", "19:50"], now)
+    assert.equal(next.index, 2)
+    assert.equal(next.time, "12:30")
+})
+
+check("computeNextPrayer at 23:59 wraps to Fajr", () => {
+    // 23:59 → next is tomorrow's Fajr (index 0, time wraps to next day)
+    const now = new Date()
+    now.setHours(23, 59, 0, 0)
+    const next = computeNextPrayer(["04:00", "05:30", "12:30", "15:45", "18:20", "19:50"], now)
+    assert.equal(next.index, 0)
+    assert.equal(next.time, "04:00")
+})
+
+// === Friday + Jumua integration tests ===
+// Regression guard for the Lot 4 (Friday Dhuhr → Jumua substitution) and
+// Lot 5 (api tightening, _recomposeCache) work.
+
+check("isFriday is true on Friday, false otherwise", () => {
+    // 2026-06-05 is a Friday
+    assert.equal(isFriday(new Date(2026, 5, 5)), true)
+    // 2026-06-06 is a Saturday
+    assert.equal(isFriday(new Date(2026, 5, 6)), false)
+    // 2026-06-04 is a Thursday
+    assert.equal(isFriday(new Date(2026, 5, 4)), false)
+    // 2026-06-07 is a Sunday
+    assert.equal(isFriday(new Date(2026, 5, 7)), false)
+    // 2026-06-08 is a Monday
+    assert.equal(isFriday(new Date(2026, 5, 8)), false)
+})
+
+check("Friday pipeline: mapDailyPrayerTimes substitutes Jumua at index 2", () => {
+    // Simulate what _recomposeTimes does on a Friday. The composed array
+    // is what computeNextPrayer then walks to find "next" — so slot 2
+    // being the Jumua time is what makes the count-down land on Jumua.
+    const rawTimes = ["05:30", "06:15", "13:53", "16:00", "19:30", "21:00"]
+    const composedFri = mapDailyPrayerTimes(rawTimes, "", "12:45", true)
+    assert.equal(composedFri[2], "12:45", "Jumua replaces Dhuhr on Friday")
+    // Other slots are untouched.
+    const asArr = Array.from(composedFri)
+    assert.equal(asArr.length, 6)
+    assert.equal(asArr[0], "05:30")
+    assert.equal(asArr[1], "06:15")
+    assert.equal(asArr[2], "12:45")
+    assert.equal(asArr[3], "16:00")
+    assert.equal(asArr[4], "19:30")
+    assert.equal(asArr[5], "21:00")
+})
+
+check("Friday pipeline: day-rollover (Fri → Sat) restores Dhuhr", () => {
+    // Caller switches isFriday based on current date — on Saturday, slot
+    // 2 is the original Dhuhr time, not Jumua. _recomposeTimes is called
+    // on every countdown tick so this transition is automatic.
+    const rawTimes = ["05:30", "06:15", "13:53", "16:00", "19:30", "21:00"]
+    const composedSat = mapDailyPrayerTimes(rawTimes, "", "12:45", false)
+    assert.equal(composedSat[2], "13:53", "Dhuhr is restored on Saturday")
+})
+
+check("Friday no jumua: Dhuhr preserved even on Friday", () => {
+    // Some mosques don't publish a Jumua time. _recomposeTimes gates the
+    // substitution on `useJumua = isFriday && dailyPrayerJumua`, so an
+    // empty jumua string means no replacement.
+    const rawTimes = ["05:30", "06:15", "13:53", "16:00", "19:30", "21:00"]
+    const composed = mapDailyPrayerTimes(rawTimes, "", "", true)
+    assert.equal(composed[2], "13:53")
+})
+
+check("normalizeAnnouncements caps at MAX_ANNOUNCEMENTS", () => {
+    const raw = Array.from({ length: MAX_ANNOUNCEMENTS + 7 }, (_, i) => ({
+        id: i + 1,
+        title: "T".repeat(MAX_ANNOUNCEMENT_TEXT_LENGTH + 25),
+        content: "C".repeat(MAX_ANNOUNCEMENT_TEXT_LENGTH + 25),
+        isDesktop: true,
+    }))
+    const items = normalizeAnnouncements(raw)
+    assert.equal(items.length, MAX_ANNOUNCEMENTS)
+    assert.equal(items[0].title.length, MAX_ANNOUNCEMENT_TEXT_LENGTH)
+    assert.equal(items[0].content.length, MAX_ANNOUNCEMENT_TEXT_LENGTH)
+})
+
+check("isSafeRemoteImageUrl allowlist mawaqit.net", () => {
+    assert.equal(isSafeRemoteImageUrl("https://mawaqit.net/images/foo.png"), true)
+    assert.equal(isSafeRemoteImageUrl("https://images.mawaqit.net/foo.png"), true)
+    assert.equal(isSafeRemoteImageUrl("https://cdn.mawaqit.net/foo.png"), true)
+    assert.equal(isSafeRemoteImageUrl("https://example.com/image.jpg"), false)
+    assert.equal(isSafeRemoteImageUrl("https://evil.com/mawaqit.net/foo.png"), false)
+    assert.equal(isSafeRemoteImageUrl("http://mawaqit.net/foo.png"), false)
+    assert.equal(isSafeRemoteImageUrl("javascript:alert(1)"), false)
+    assert.equal(isSafeRemoteImageUrl("data:image/png;base64,AAAA"), false)
+    assert.equal(isSafeRemoteImageUrl(""), false)
+    assert.equal(isSafeRemoteImageUrl(null), false)
+})
+
+check("extractConfData from <script>", () => {
+    const html = '<script>const confData = {"name":"Mosque","times":["04:00","05:30","12:30","15:45","18:20","19:50"],"jumua":"13:10","announcements":[{"id":1,"title":"Test 1","content":"Hello","isMobile":true,"isDesktop":true},{"id":2,"title":"Test 2","isMobile":true,"isDesktop":false}]}</script>'
+    const conf = extractConfData(html)
+    assert.equal(conf.name, "Mosque")
+    assert.equal(conf.jumua, "13:10")
+
+    const announcements = context.extractAnnouncementsFromHtml(html)
+    assert.equal(announcements.length, 1)
+    assert.equal(announcements[0].title, "Test 1")
+    assert.equal(announcements[0].content, "Hello")
+})
+
+check("isSafeSearchInput rejects control chars and long input", () => {
+    assert.equal(isSafeSearchInput("Paris"), true)
+    assert.equal(isSafeSearchInput("Rueil-Malmaison"), true)
+    assert.equal(isSafeSearchInput(""), false)
+    assert.equal(isSafeSearchInput(null), false)
+    assert.equal(isSafeSearchInput(undefined), false)
+    assert.equal(isSafeSearchInput(123), false)
+    assert.equal(isSafeSearchInput("a\nb"), false)  // LF
+    assert.equal(isSafeSearchInput("a\rb"), false)  // CR
+    assert.equal(isSafeSearchInput("a\0b"), false)  // NUL
+    assert.equal(isSafeSearchInput("a".repeat(MAX_SEARCH_INPUT_LENGTH + 1)), false)
+    assert.equal(isSafeSearchInput("javascript:alert(1)"), false)
+})
+
+check("sanitizeSearchResults caps and truncates API results", () => {
+    const raw = Array.from({ length: MAX_SEARCH_RESULTS + 5 }, (_, i) => ({
+        name: "N".repeat(MAX_SEARCH_RESULT_TEXT_LENGTH + 5),
+        slug: i === 0 ? "mosque-1" : "x".repeat(MAX_SEARCH_RESULT_TEXT_LENGTH + 5),
+        localisation: "L".repeat(MAX_SEARCH_RESULT_TEXT_LENGTH + 5),
+    }))
+    raw.splice(2, 0, null, { name: "", slug: "", localisation: "" })
+    const items = sanitizeSearchResults(raw)
+    assert.equal(items.length, MAX_SEARCH_RESULTS)
+    assert.equal(items[0].name.length, MAX_SEARCH_RESULT_TEXT_LENGTH)
+    assert.equal(items[0].localisation.length, MAX_SEARCH_RESULT_TEXT_LENGTH)
+    assert.equal(items[0].slug, "mosque-1")
+    assert.equal(items.every(item => item.slug.length > 0), true)
+})
+
+check("HTML cap (DoS defense)", () => {
+    // Build a huge HTML that should be capped
+    const big = "a".repeat(MAX_HTML_PARSE_BYTES + 1000)
+    const conf = extractConfData(big)
+    assert.equal(conf, null)  // no confData marker in there, so null
+    // Now test extractJsonObjectAt on capped input: object body exceeds cap
+    const html = "let confData = {" + "a:1,".repeat(MAX_HTML_PARSE_BYTES) + "}"
+    const obj = extractJsonObjectAt(html, 0)
+    assert.equal(obj, null)  // exceeds cap
+    // Object that fits under cap should be parsed
+    const small = "let confData = {a:1,b:2}"
+    const obj2 = extractJsonObjectAt(small, 0)
+    assert.equal(obj2, "{a:1,b:2}")
+})
+
+check("sanitizeWeatherForCache", () => {
+    assert.equal(sanitizeWeatherForCache(null), null)
+    assert.equal(sanitizeWeatherForCache("string"), null)
+    assert.equal(sanitizeWeatherForCache(42), null)
+    const empty = sanitizeWeatherForCache({})
+    assert.equal(empty.temp_C, "")
+    assert.equal(JSON.stringify(empty.weatherDesc), "[]")
+    const clean = sanitizeWeatherForCache({ temp_C: "12", weatherDesc: [{ value: "Sunny" }] })
+    assert.equal(clean.temp_C, "12")
+    assert.equal(clean.weatherDesc.length, 1)
+    const clean2 = sanitizeWeatherForCache({ temp_C: 12, weatherDesc: "notarray" })
+    assert.equal(clean2.temp_C, "12")
+    assert.equal(JSON.stringify(clean2.weatherDesc), "[]")
+})
+
+check("buildWeatherApiUrl uses mawaqit per-mosque endpoint", () => {
+    const uuid = "c22619a7-374d-4392-a6bd-a772bd8ea7ce"
+    assert.equal(
+        buildWeatherApiUrl(uuid),
+        "https://mawaqit.net/api/2.0/mosque/" + uuid + "/weather"
+    )
+    assert.equal(buildWeatherApiUrl(""), "")
+    assert.equal(buildWeatherApiUrl(null), "")
+})
+
+check("extractMosqueUuid from data-remote", () => {
+    const html = '<div id="weather" data-remote="/api/2.0/mosque/c22619a7-374d-4392-a6bd-a772bd8ea7ce/weather" class="hot">'
+    assert.equal(extractMosqueUuid(html), "c22619a7-374d-4392-a6bd-a772bd8ea7ce")
+    assert.equal(extractMosqueUuid("no uuid here"), "")
+    assert.equal(extractMosqueUuid(""), "")
+    assert.equal(extractMosqueUuid(null), "")
+})
+
+check("extractConfData injects mosqueUuid", () => {
+    const html = `
+        <script>let confData = {"name":"X","times":["04:00","05:30","12:30","15:45","18:20","19:50"]};</script>
+        <div id="weather" data-remote="/api/2.0/mosque/abcd1234-5678-90ab-cdef-1234567890ab/weather"></div>
+    `
+    const conf = extractConfData(html)
+    assert.equal(conf.mosqueUuid, "abcd1234-5678-90ab-cdef-1234567890ab")
+    assert.equal(conf.name, "X")
+})
+
+check("parseMawaqitWeather normalizes payload", () => {
+    assert.equal(JSON.stringify(parseMawaqitWeather(null)), "null")
+    assert.equal(JSON.stringify(parseMawaqitWeather({})), "null")
+    const data = { temperature: 23, unit: "C", feeling: "hot", icon: "cloudy" }
+    const out = parseMawaqitWeather(data)
+    assert.equal(out.temp_C, "23")
+    assert.equal(out.icon, "cloudy")
+    assert.equal(out.weatherDesc[0].value, "hot")
+    // Bad temperature
+    assert.equal(JSON.stringify(parseMawaqitWeather({ temperature: "x" })), "null")
+})
+
+check("mapMawaqitWeatherIcon", () => {
+    assert.equal(mapMawaqitWeatherIcon("clear-day"), "weather-clear")
+    assert.equal(mapMawaqitWeatherIcon("rainy"), "weather-showers")
+    assert.equal(mapMawaqitWeatherIcon("unknown"), "weather-few-clouds")
+})
+
+check("mapWeatherDescToIcon", () => {
+    assert.equal(mapWeatherDescToIcon("Sunny"), "weather-clear")
+    assert.equal(mapWeatherDescToIcon("Partly cloudy"), "weather-few-clouds")
+    assert.equal(mapWeatherDescToIcon("Heavy rain"), "weather-showers")
+    assert.equal(mapWeatherDescToIcon("Thunderstorm"), "weather-storm")
+    assert.equal(mapWeatherDescToIcon(""), "weather-few-clouds")
+})
+
+check("mapMawaqitWeatherIcon", () => {
+    assert.equal(mapMawaqitWeatherIcon("clear-day"), "weather-clear")
+    assert.equal(mapMawaqitWeatherIcon("rainy"), "weather-showers")
+    assert.equal(mapMawaqitWeatherIcon("unknown"), "weather-few-clouds")
+})
+
+check("extractJsonObjectAt early-exits on </script>", () => {
+    const html = '<script>let confData = {"name":"X"}</script>more stuff'
+    const obj = extractJsonObjectAt(html, html.indexOf("{"))
+    assert.equal(obj, '{"name":"X"}')
+})
+
+check("tryReadWeatherCache prefers cachedWeatherUuid over legacy", () => {
+    const uuid = "102c2ea0-2f65-4f71-adba-d562a487c021"
+    const settings = {
+        cachedWeatherData: JSON.stringify({ temp_C: "22", weatherDesc: [], icon: "sunny" }),
+        cachedWeatherDataTs: Math.floor(Date.now() / 1000),
+        cachedWeatherDataVersion: 2,
+        cachedWeatherUuid: uuid,
+        cachedWeatherCity: "different-uuid",
+    }
+    const result = tryReadWeatherCache(settings, uuid, 2, DEFAULT_WEATHER_CACHE_TTL_MS)
+    assert.equal(result.fresh, true)
+    assert.equal(result.data.temp_C, "22")
+})
+
+check("tryReadWeatherCache falls back to legacy cachedWeatherCity", () => {
+    const uuid = "102c2ea0-2f65-4f71-adba-d562a487c021"
+    const settings = {
+        cachedWeatherData: JSON.stringify({ temp_C: "22" }),
+        cachedWeatherDataTs: Math.floor(Date.now() / 1000),
+        cachedWeatherDataVersion: 2,
+        cachedWeatherCity: uuid,
+    }
+    const result = tryReadWeatherCache(settings, uuid, 2, DEFAULT_WEATHER_CACHE_TTL_MS)
+    assert.equal(result.fresh, true)
+    assert.equal(result.data.temp_C, "22")
+})
+
+check("tryReadWeatherCache rejects when key mismatches", () => {
+    const settings = {
+        cachedWeatherData: JSON.stringify({ temp_C: "22" }),
+        cachedWeatherDataTs: Math.floor(Date.now() / 1000),
+        cachedWeatherDataVersion: 2,
+        cachedWeatherUuid: "uuid-a",
+    }
+    const result = tryReadWeatherCache(settings, "uuid-b", 2, DEFAULT_WEATHER_CACHE_TTL_MS)
+    assert.equal(result, null)
+})
+
+check("capConfDataForCache accepts small payload", () => {
+    const conf = { name: "Mosque", times: ["04:00", "05:30", "12:30", "15:45", "18:20", "19:50"] }
+    const json = capConfDataForCache(conf)
+    assert.equal(typeof json, "string")
+    assert.ok(json.length > 0)
+    assert.ok(json.length < MAX_CONF_DATA_BYTES)
+})
+
+check("capConfDataForCache rejects huge payload", () => {
+    const conf = { name: "X", blob: "a".repeat(MAX_CONF_DATA_BYTES + 1000) }
+    const result = capConfDataForCache(conf)
+    assert.equal(result, null)
+})
+
+check("capConfDataForCache handles invalid input", () => {
+    // Uniform null sentinel : caller gates on `if (capped === null) return`
+    // pour ne pas écraser un cache valide avec une string vide.
+    assert.equal(capConfDataForCache(null), null)
+    assert.equal(capConfDataForCache("string"), null)
+    assert.equal(capConfDataForCache(42), null)
+    assert.equal(capConfDataForCache(undefined), null)
+    // cyclic ref → JSON.stringify throws → null
+    const circ = {}
+    circ.self = circ
+    assert.equal(capConfDataForCache(circ), null)
+})
+
+console.log("logic tests passed (" + passed + " asserts)")
