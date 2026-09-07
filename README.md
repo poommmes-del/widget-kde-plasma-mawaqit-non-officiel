@@ -466,17 +466,18 @@ npm test      # Node suites + Qt6 qmltestrunner smoke
 
 | Suite | Asserts | Couvre |
 |---|---:|---|
-| `logic.test.mjs` | 57 | helpers purs (validation URL, parsing conf, mapping times, Friday pipeline, day-rollover, weather parser, sanitize, image URL safety, search input Unicode/contrôle, classification HTTP retryable, cache minimal, endpoints géoloc) |
-| `net.test.mjs` | 18 | XHR wrapper mock (success/error/abort/headers/timeout/maxResponseChars) |
+| `logic.test.mjs` | 53 | helpers purs (validation URL, parsing conf, mapping times, Friday pipeline, day-rollover, weather parser, sanitize, image URL safety, search input Unicode/contrôle, classification HTTP retryable, cache minimal, endpoints géoloc) |
+| `net.test.mjs` | 11 | XHR wrapper mock (success/error/abort/headers/timeout/maxResponseChars) |
 | `naming.test.mjs` | 11 patterns | grep anti-régression sur renommages |
 | `resource-policy.test.mjs` | structural | guards P0/P1 (voir section suivante) |
-| `tests/qml/tst_runtime.qml` | 16 | smoke runtime QML : `MawaqitBackend` (updateNextPrayer, UUID preserved, notif exacte + dédup, rollover/wake via `nowOverrideMs`), `PrayerFetcher`, `RetryHelper`, `FullView`, `main.qml` |
+| `tests/qml/tst_runtime.qml` | 15 | smoke runtime QML : `MawaqitBackend` (updateNextPrayer, UUID preserved, notif exacte + dédup, rollover/wake via `nowOverrideMs`, cadence countdown), `PrayerFetcher` (cooldown, abort/fetchId, 4xx non-retryable), `RetryHelper` (backoff borné, épuisement, reset), load `FullView`/`main.qml` |
+| `tests/qml/tst_fullview.qml` | 4 | lazy-load FullView : panneaux recherche/annonces non instanciés au repos, créés/détruits à l'ouverture, `resetInternalPanels()` safe |
 | `tests/qml/tst_http_status.qml` | 4 | `Logic.isRetryableHttpStatus` (0/undefined retryable, 408/429 retryable, autres 4xx non-retryable) |
 | `tests/qml/tst_compact.qml` | 3 | CompactView : **centrage des 2 lignes** (centre label == centre colonne ±1 px), débordement sans elide sur grant étroit, cap largeur demandée 260 px |
 
 Sortie réelle du runner Node : `tests 4, pass 4` (les compteurs
 d'asserts ci-dessus sont ceux que chaque fichier print lui-même).
-Sortie réelle de `qmltestrunner` : `Totals: 29 passed, 0 failed` (25
+Sortie réelle de `qmltestrunner` : `Totals: 34 passed, 0 failed` (26
 fonctions `test_` + les cas init/cleanup de chaque fichier).
 
 ### Commandes utiles

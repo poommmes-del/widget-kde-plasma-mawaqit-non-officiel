@@ -482,7 +482,6 @@ check("capConfDataForCache handles invalid input", () => {
     assert.equal(capConfDataForCache(circ), null)
 })
 
-console.log("logic tests passed (" + passed + " asserts)")
 
 // --- F3 géoloc IP : endpoints HTTPS centralisés + parsing ville ---
 
@@ -528,3 +527,54 @@ check("parseGeoCity rejects junk", () => {
     assert.equal(parseGeoCity(JSON.stringify({ city: "  Lille  " })), "Lille")
     assert.equal(parseGeoCity(null), null)
 })
+
+// === F6: URL utils, times, HTTP classification (reconstruction juillet→septembre) ===
+const extra = {
+  isRetryableHttpStatus: context.isRetryableHttpStatus,
+  isValidTime: context.isValidTime,
+  timeToDate: context.timeToDate,
+  normalizeMawaqitUrl: context.normalizeMawaqitUrl,
+  buildSearchApiUrl: context.buildSearchApiUrl,
+  buildMobilePageUrl: context.buildMobilePageUrl
+}
+
+check("isRetryableHttpStatus classifies status codes", () => {
+  assert.equal(extra.isRetryableHttpStatus(undefined), true)
+  assert.equal(extra.isRetryableHttpStatus(0), true)          // network error -> retry
+  assert.equal(extra.isRetryableHttpStatus(408), true)        // timeout retriable
+  assert.equal(extra.isRetryableHttpStatus(429), true)        // rate-limit retriable
+  assert.equal(extra.isRetryableHttpStatus(404), false)       // client error fatal
+  assert.equal(extra.isRetryableHttpStatus(500), true)        // server error retriable
+})
+
+check("isValidTime rejects out-of-range and malformed", () => {
+  assert.equal(extra.isValidTime("19:30"), true)
+  assert.equal(extra.isValidTime("00:00"), true)
+  assert.equal(extra.isValidTime("24:00"), false)
+  assert.equal(extra.isValidTime("7:30"), true)   // heure courte tolérée par TIME_RE
+  assert.equal(extra.isValidTime(""), false)
+})
+
+check("timeToDate anchors today and shifts with addDay", () => {
+  const a = extra.timeToDate("05:15", false)
+  const b = extra.timeToDate("05:15", true)
+  assert.equal(a.getHours(), 5)
+  assert.equal(b.getTime() - a.getTime(), 24 * 3600 * 1000)
+})
+
+check("normalizeMawaqitUrl forces scheme, keeps existing", () => {
+  assert.equal(extra.normalizeMawaqitUrl("mawaqit.net/fr/x"), "https://mawaqit.net/fr/x")
+  assert.equal(extra.normalizeMawaqitUrl("http://mawaqit.net/fr/x"), "http://mawaqit.net/fr/x")
+  assert.equal(extra.normalizeMawaqitUrl("", "https://mawaqit.net/fr/default"), "https://mawaqit.net/fr/default")
+})
+
+check("buildSearchApiUrl encodes the query word", () => {
+  assert.match(extra.buildSearchApiUrl("saint denis"),
+    /^https:\/\/mawaqit\.net\/api\/2\.0\/mosque\/search\?word=saint%20denis$/)
+})
+
+check("buildMobilePageUrl builds slug mobile link with locale", () => {
+  assert.equal(extra.buildMobilePageUrl("", "FR", "mosqueederueil"),
+    "https://mawaqit.net/fr/m/mosqueederueil")
+})
+console.log("logic tests passed (" + passed + " asserts)")

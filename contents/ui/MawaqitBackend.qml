@@ -31,6 +31,7 @@ Item {
     readonly property int refreshIntervalMs: 4 * 60 * 60 * 1000    // 4h network refresh
     readonly property int countdownTickMs: 30000                    // 30s base tick
     readonly property int countdownRampUpMs: 70 * 1000              // <70s to next → 1Hz
+    readonly property int countdownIntervalMs: countdownTimer.interval  // test/observability mirror
     readonly property int countdownRampUpIntervalMs: 1000           // 1Hz ramp-up interval
     readonly property int wakeThresholdMs: 90 * 1000                // >90s gap = wake/clock-jump
     readonly property int wakeDebounceMs: 2 * 60 * 1000             // min 2min between wake refreshes

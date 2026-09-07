@@ -180,4 +180,119 @@ TestCase {
         compare(b.lastWakeRefreshMs, 1000000 + 10 * 60 * 1000)
         compare(b.statusText, "SENTINELLE")
     }
+
+    // Cadence du countdown : 1 Hz en approche (<70 s), tick 30 s sinon/sans date.
+    function test_countdown_timer_cadence() {
+        const b = createBackend()
+        b.nowOverrideMs = Date.now()
+        b.nextPrayerName = "Maghrib"
+        b.nextPrayerDate = new Date(Date.now() + 5 * 1000)
+        b.updateCountdownTimerInterval()
+        compare(b.countdownIntervalMs, b.countdownRampUpIntervalMs)
+        b.nextPrayerDate = new Date(Date.now() + 3600 * 1000)
+        b.updateCountdownTimerInterval()
+        compare(b.countdownIntervalMs, b.countdownTickMs)
+        b.nextPrayerName = ""
+        b.updateCountdownTimerInterval()
+        compare(b.countdownIntervalMs, b.countdownTickMs)
+    }
+
+    // === RetryHelper : backoff exponentiel borné + épuisement + reset ===
+    function test_retry_helper_backoff_exhaustion() {
+        const comp = Qt.createComponent("../../contents/ui/RetryHelper.qml")
+        compare(comp.status, Component.Ready, comp.errorString())
+        const rh = comp.createObject(this, { maxRetries: 3, baseDelayMs: 1000, maxDelayMs: 30000 })
+        created.push(rh)
+
+        const scheduled = []
+        let exhaustedCount = 0
+        const onSched = function (delay) { scheduled.push(delay) }
+        const onExh = function () { exhaustedCount += 1 }
+        rh.retryScheduled.connect(onSched)
+        rh.retryExhausted.connect(onExh)
+
+        rh.schedule()
+        rh.schedule()
+        rh.schedule()
+        compare(scheduled.length, 3)
+        verify(scheduled[1] > scheduled[0], "backoff grows")
+        verify(scheduled[2] > scheduled[1], "backoff grows")
+        compare(exhaustedCount, 0)
+
+        compare(rh.schedule(), -1, "exhausted schedule returns -1")
+        compare(exhaustedCount, 1, "retryExhausted fired")
+
+        rh.reset()
+        compare(rh.exhausted, false, "reset clears exhaustion")
+        const before = scheduled.length
+        rh.schedule()
+        compare(scheduled.length, before + 1)
+
+        rh.retryScheduled.disconnect(onSched)
+        rh.retryExhausted.disconnect(onExh)
+    }
+
+    function test_retry_helper_delay_cap() {
+        const comp = Qt.createComponent("../../contents/ui/RetryHelper.qml")
+        const rh = comp.createObject(this, { maxRetries: 20, baseDelayMs: 1000, maxDelayMs: 3000 })
+        created.push(rh)
+        let delay = 0
+        for (let i = 0; i < 10; i += 1) {
+            delay = rh.schedule()
+            verify(delay <= 3000, "delay must respect maxDelayMs, got " + delay)
+        }
+        verify(delay === 3000, "saturates at the cap")
+    }
+
+    // === PrayerFetcher ===
+    function makeFetcher() {
+        const comp = Qt.createComponent("../../contents/ui/PrayerFetcher.qml")
+        compare(comp.status, Component.Ready, comp.errorString())
+        const st = Qt.createQmlObject(
+            "import QtQuick; QtObject { property bool isLoading: true; property string statusText: '' }",
+            this, "fakeFetcherState")
+        const f = comp.createObject(this, { state: st })
+        created.push(f)
+        return { f: f, st: st }
+    }
+
+    function test_fetcher_refresh_cooldown() {
+        const fx = makeFetcher(); const f = fx.f
+        compare(f.isRefreshOnCooldown(), false)
+        f.markRefreshClick()
+        compare(f.isRefreshOnCooldown(), true)
+    }
+
+    function test_fetcher_abort_invalidates_fetch_ids() {
+        const fx = makeFetcher(); const f = fx.f
+        const before = f.activeFetchId
+        f.announcementsRequestInFlight = true
+        f.abortActiveRequests()
+        verify(f.activeFetchId > before, "active fetch id bumped")
+        compare(f.announcementsRequestInFlight, false)
+    }
+
+    function test_fetcher_non_retryable_marks_error_once() {
+        const fx = makeFetcher(); const f = fx.f
+        f.handleNonRetryableFailure(f.activeFetchId, 404)
+        compare(fx.st.isLoading, false)
+        verify(fx.st.statusText.indexOf("404") >= 0, "status shows the HTTP code")
+
+        // fetchId périmé (après abortActiveRequests) → rien ne change.
+        fx.st.statusText = "SENTINELLE"
+        const stale = f.activeFetchId - 1
+        f.handleNonRetryableFailure(stale, 404)
+        compare(fx.st.statusText, "SENTINELLE", "stale fetch id ignored")
+    }
+
+    // === Smoke load composants (guard #11) ===
+    function test_fullview_component_loads() {
+        const comp = Qt.createComponent("../../contents/ui/FullView.qml")
+        compare(comp.status, Component.Ready, comp.errorString())
+    }
+
+    function test_main_qml_component_loads() {
+        const comp = Qt.createComponent("../../contents/ui/main.qml")
+        compare(comp.status, Component.Ready, comp.errorString())
+    }
 }
