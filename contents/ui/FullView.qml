@@ -8,9 +8,19 @@ Item {
     id: fullRoot
     required property var rootNode
 
+    // Lazy UI : les panneaux recherche et annonces ne sont instanciés que
+    // quand leur page est active (Loader), puis détruits au retour — la
+    // mémoire au repos se limite à la page prière.
+    readonly property bool searchPaneLoaded: searchLoader.item !== null
+    readonly property bool notificationsLoaded: notificationsLoader.item !== null
+
+    // Le reset vient vers les panneaux par signal (pas d'appel via
+    // Loader.item — QObject non typé) : innoffensif quand un panneau est
+    // déchargé, et un panneau jamais chargé est déjà propre à la réouverture.
+    signal panelsReset()
+
     function resetInternalPanels() {
-        searchPane.resetState()
-        notificationsPane.resetState()
+        fullRoot.panelsReset()
     }
 
     Layout.minimumWidth: Kirigami.Units.gridUnit * 30
@@ -19,41 +29,52 @@ Item {
     Layout.preferredHeight: Kirigami.Units.gridUnit * 25
 
     StackLayout {
+        id: stack
         anchors.fill: parent
         anchors.margins: Kirigami.Units.largeSpacing
         currentIndex: fullRoot.rootNode.showConfig ? 0 : (fullRoot.rootNode.showAnnouncementsPanel ? 2 : 1)
 
-        // Reset search state when leaving the page, focus when entering.
-        property int prevIndex: 1
-        onCurrentIndexChanged: {
-            if (currentIndex === 0) {
-                searchPane.focusInput()
-            } else if (prevIndex === 0) {
-                searchPane.resetState()
-            }
-            prevIndex = currentIndex
+        // 0: Search/Config pane — lazy (instancié seulement quand actif).
+        // Reset géré par cycle de vie : l'instance est neuve à chaque
+        // ouverture (détruite à la fermeture), plus rien à reset au départ.
+        Loader {
+            id: searchLoader
+            active: stack.currentIndex === 0
+            sourceComponent: searchPaneComponent
         }
-
-        // 0: Search/Config pane
-        ColumnLayout {
-            spacing: Kirigami.Units.smallSpacing
-            HeaderBar {
-                rootNode: fullRoot.rootNode
-            }
-            MosqueSearchPane {
-                id: searchPane
-                localeCode: fullRoot.rootNode.configuredLocale()
-                geoLocationEnabled: Plasmoid.configuration.enableGeoLocation
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-                onUrlSelected: function(url) {
-                    fullRoot.rootNode.setTargetUrl(url)
-                    fullRoot.rootNode.showConfig = false
-                    searchPane.resetState()
+        Component {
+            id: searchPaneComponent
+            ColumnLayout {
+                // Root d'un Loader : sized uniquement si ancré (sinon 0x0).
+                anchors.fill: parent
+                spacing: Kirigami.Units.smallSpacing
+                HeaderBar {
+                    rootNode: fullRoot.rootNode
                 }
-                onCloseRequested: {
-                    fullRoot.rootNode.showConfig = false
-                    searchPane.resetState()
+                MosqueSearchPane {
+                    id: searchPane
+                    localeCode: fullRoot.rootNode.configuredLocale()
+                    geoLocationEnabled: Plasmoid.configuration.enableGeoLocation
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    onUrlSelected: function(url) {
+                        fullRoot.rootNode.setTargetUrl(url)
+                        fullRoot.rootNode.showConfig = false
+                        searchPane.resetState()
+                    }
+                    onCloseRequested: {
+                        fullRoot.rootNode.showConfig = false
+                        searchPane.resetState()
+                    }
+                }
+                // Entrée de page = création de l'instance : le focus y est.
+                Component.onCompleted: Qt.callLater(searchPane.focusInput)
+                // Reset externe (changement de mosquée) demandé par fullRoot.
+                Connections {
+                    target: fullRoot
+                    function onPanelsReset() {
+                        searchPane.resetState()
+                    }
                 }
             }
         }
@@ -110,19 +131,36 @@ Item {
             }
         }
 
-        // 2: Notifications
-        ColumnLayout {
-            spacing: Kirigami.Units.smallSpacing
-            HeaderBar {
-                rootNode: fullRoot.rootNode
-            }
-            NotificationsPanel {
-                id: notificationsPane
-                rootNode: fullRoot.rootNode
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-                model: fullRoot.rootNode.announcements
-                onCloseRequested: fullRoot.rootNode.showAnnouncementsPanel = false
+        // 2: Notifications — lazy (instancié seulement quand actif)
+        Loader {
+            id: notificationsLoader
+            active: stack.currentIndex === 2
+            sourceComponent: notificationsPaneComponent
+        }
+        Component {
+            id: notificationsPaneComponent
+            ColumnLayout {
+                anchors.fill: parent
+                spacing: Kirigami.Units.smallSpacing
+                HeaderBar {
+                    rootNode: fullRoot.rootNode
+                }
+                NotificationsPanel {
+                    id: notificationsPane
+                    rootNode: fullRoot.rootNode
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    model: fullRoot.rootNode.announcements
+                    onCloseRequested: fullRoot.rootNode.showAnnouncementsPanel = false
+                }
+                // Reset externe : utile seulement si le panneau est déjà
+                // ouvert (sinon l'instance de la prochaine ouverture est neuve).
+                Connections {
+                    target: fullRoot
+                    function onPanelsReset() {
+                        notificationsPane.resetState()
+                    }
+                }
             }
         }
     }
