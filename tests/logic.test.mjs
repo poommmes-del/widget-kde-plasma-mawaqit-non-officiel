@@ -35,6 +35,7 @@ const {
   extractJsonObjectAt,
   tryReadWeatherCache,
   capConfDataForCache,
+  parseGeoCity,
 } = context;
 const DEFAULT_CACHE_TTL_MS = getConst("DEFAULT_CACHE_TTL_MS")
 const DEFAULT_WEATHER_CACHE_TTL_MS = getConst("DEFAULT_WEATHER_CACHE_TTL_MS")
@@ -482,3 +483,48 @@ check("capConfDataForCache handles invalid input", () => {
 })
 
 console.log("logic tests passed (" + passed + " asserts)")
+
+// --- F3 géoloc IP : endpoints HTTPS centralisés + parsing ville ---
+
+const GEO_LOCATION_URLS = getConst("GEO_LOCATION_URLS")
+
+check("GEO_LOCATION_URLS HTTPS-only, ipwho.is then ipapi.co", () => {
+    assert.ok(Array.isArray(GEO_LOCATION_URLS))
+    assert.ok(GEO_LOCATION_URLS.length >= 2)
+    for (const u of GEO_LOCATION_URLS) {
+        assert.ok(u.startsWith("https://"), "endpoint must be HTTPS: " + u)
+    }
+    assert.ok(GEO_LOCATION_URLS[0].startsWith("https://ipwho.is"), "primary should be ipwho.is")
+    assert.ok(GEO_LOCATION_URLS.some(u => u.includes("ipapi.co")), "fallback ipapi.co missing")
+    assert.ok(!GEO_LOCATION_URLS.some(u => u.includes("ip-api.com")), "legacy HTTP ip-api.com banned")
+})
+
+check("geoLocationUrls accessor returns HTTPS copies", () => {
+    const a = parseGeoUrlsViaContext()
+    assert.ok(Array.isArray(a) && a.length >= 2)
+    for (const u of a) assert.ok(u.startsWith("https://"))
+    // slice() : mutating the returned array must not poison the const list
+    a.push("https://evil.example/")
+    assert.ok(!getConst("GEO_LOCATION_URLS").includes("https://evil.example/"))
+})
+
+function parseGeoUrlsViaContext() {
+    return context.geoLocationUrls()
+}
+
+check("parseGeoCity reads ipwho.is payload", () => {
+    assert.equal(parseGeoCity(JSON.stringify({ success: true, city: "Lille" })), "Lille")
+})
+
+check("parseGeoCity reads ipapi.co payload", () => {
+    assert.equal(parseGeoCity(JSON.stringify({ city: "Lyon", latitude: 45 })), "Lyon")
+})
+
+check("parseGeoCity rejects junk", () => {
+    assert.equal(parseGeoCity("{not json"), null)
+    assert.equal(parseGeoCity(JSON.stringify({ success: false })), null)
+    assert.equal(parseGeoCity(JSON.stringify({ city: "" })), null)
+    assert.equal(parseGeoCity(JSON.stringify({ city: 42 })), null)
+    assert.equal(parseGeoCity(JSON.stringify({ city: "  Lille  " })), "Lille")
+    assert.equal(parseGeoCity(null), null)
+})

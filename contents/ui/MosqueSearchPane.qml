@@ -10,6 +10,10 @@ ColumnLayout {
     signal urlSelected(string url)
     signal closeRequested()
     property string localeCode: "fr"
+    // Gate config (enableGeoLocation) — bindé par FullView. Opt-in : la
+    // géoloc IP envoie une adresse IP à un tiers, elle ne se déclenche
+    // donc que si l'utilisateur l'a explicitement autorisée.
+    property bool geoLocationEnabled: false
 
     Layout.fillWidth: true
     Layout.fillHeight: true
@@ -110,28 +114,37 @@ ColumnLayout {
         searchTimeout.restart()
     }
 
+    // Catène les endpoints HTTPS centralisés (logic.GEO_LOCATION_URLS) :
+    // ipwho.is en primaire, ipapi.co en fallback. Erreur réseau OU payload
+    // invalide → on passe au suivant ; épuisés → message + silence.
     function autoLocate() {
+        if (!searchRoot.geoLocationEnabled) return
         searchStatus.text = i18n("Géolocalisation en cours…")
         const seq = ++searchRoot.requestSeq
-        const handle = Net.httpGetAsync(
-            "http://ip-api.com/json/",
+        geoTry(Logic.geoLocationUrls(), 0, seq)
+    }
+
+    function geoTry(urls, idx, seq) {
+        if (seq !== searchRoot.requestSeq) return
+        if (idx >= urls.length) {
+            searchStatus.text = i18n("Localisation introuvable")
+            return
+        }
+        Net.httpGetAsync(
+            urls[idx],
             function(result) {
                 if (seq !== searchRoot.requestSeq) return
-                try {
-                    const data = JSON.parse(result.responseText)
-                    if (data && data.city) {
-                        searchField.text = data.city
-                        searchRoot.performSearch()
-                    } else {
-                        searchStatus.text = i18n("Localisation introuvable")
-                    }
-                } catch (e) {
-                    searchStatus.text = i18n("Erreur de géolocalisation")
+                const city = Logic.parseGeoCity(result.responseText)
+                if (city) {
+                    searchField.text = city
+                    searchRoot.performSearch()
+                } else {
+                    geoTry(urls, idx + 1, seq)
                 }
             },
             function(err) {
                 if (seq !== searchRoot.requestSeq) return
-                searchStatus.text = i18n("Erreur réseau géoloc")
+                geoTry(urls, idx + 1, seq)
             }
         )
     }
@@ -149,6 +162,7 @@ ColumnLayout {
         }
         Button {
             icon.name: "find-location"
+            visible: searchRoot.geoLocationEnabled
             onClicked: searchRoot.autoLocate()
         }
         Button {

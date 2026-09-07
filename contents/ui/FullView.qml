@@ -43,6 +43,7 @@ Item {
             MosqueSearchPane {
                 id: searchPane
                 localeCode: fullRoot.rootNode.configuredLocale()
+                geoLocationEnabled: Plasmoid.configuration.enableGeoLocation
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 onUrlSelected: function(url) {

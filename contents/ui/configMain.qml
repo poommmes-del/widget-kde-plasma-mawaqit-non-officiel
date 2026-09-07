@@ -13,6 +13,7 @@ Kirigami.FormLayout {
     property alias cfg_enableWeather: weatherCheck.checked
     property alias cfg_enableNotifications: notifCheck.checked
     property alias cfg_enableSound: soundCheck.checked
+    property alias cfg_enableGeoLocation: geoCheck.checked
 
     TextField {
         id: urlField
@@ -56,5 +57,11 @@ Kirigami.FormLayout {
         id: soundCheck
         Kirigami.FormData.label: i18n("Son:")
         text: i18n("Jouer un bip au début de chaque prière")
+    }
+
+    CheckBox {
+        id: geoCheck
+        Kirigami.FormData.label: i18n("Géolocalisation:")
+        text: i18n("Autoriser la géoloc IP pour la recherche de mosquée")
     }
 }

@@ -14,6 +14,38 @@ const MAX_SEARCH_RESULT_TEXT_LENGTH = 160
 // for unusual mosque pages (many announcements) but blocks a pathological
 // response from filling the config file / disk.
 const MAX_CONF_DATA_BYTES = 256 * 1024
+// Endpoints de géolocalisation IP — HTTPS uniquement, centralisés ici.
+// ipwho.is en primaire, ipapi.co en fallback. L'ancien endpoint HTTP
+// (ip-api.com) est banni : ville transmise en clair sur le réseau.
+const GEO_LOCATION_URLS = [
+    "https://ipwho.is/",
+    "https://ipapi.co/json/"
+]
+
+// Accesseur : les `const` top-level ne sont pas exposés sur le namespace
+// .pragma library côté QML (ni sur le global du vm côté test) → seule une
+// fonction est importable par MosqueSearchPane.
+function geoLocationUrls() {
+    return GEO_LOCATION_URLS.slice()
+}
+
+// Extrait la ville d'un payload géo JSON (les deux endpoints exposent un
+// champ `city`). Tolère ipwho.is {success:false} → null → fallback caller.
+function parseGeoCity(jsonText) {
+    if (typeof jsonText !== "string") return null
+    let data
+    try {
+        data = JSON.parse(jsonText)
+    } catch (e) {
+        return null
+    }
+    if (!data || typeof data !== "object") return null
+    if (data.success === false) return null
+    if (typeof data.city !== "string") return null
+    const city = data.city.trim()
+    return city.length > 0 ? city : null
+}
+
 const TIME_RE = /^\d{1,2}:\d{2}$/
 const SAFE_SEARCH_RE = /^[A-Za-z0-9 \-'’àâäéèêëïîôöùûüçÀÂÄÉÈÊËÏÎÔÖÙÛÜÇ]+$/
 

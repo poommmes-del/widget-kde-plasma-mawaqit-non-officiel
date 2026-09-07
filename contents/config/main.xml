@@ -23,6 +23,9 @@
     <entry name="enableSound" type="Bool">
       <default>true</default>
     </entry>
+    <entry name="enableGeoLocation" type="Bool">
+      <default>false</default>
+    </entry>
     <entry name="cachedConfData" type="String">
       <default></default>
     </entry>
