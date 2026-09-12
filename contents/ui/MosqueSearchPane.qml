@@ -63,11 +63,14 @@ ColumnLayout {
             if (query.indexOf("http") !== 0) {
                 query = "https://" + query
             }
-            if (!Logic.isValidMawaqitUrl(query)) {
+            // F-06 : validation stricte + canonique (www/query/fragment
+            // rejetés, /m/ accepté, slug jamais confondu avec "m").
+            const parsed = Logic.parseMawaqitUrl(query)
+            if (!parsed) {
                 searchStatus.text = i18n("URL invalide (doit être mawaqit.net)")
                 return
             }
-            searchRoot.urlSelected(query)
+            searchRoot.urlSelected(parsed.canonical)
             searchRoot.closeRequested()
             return
         }

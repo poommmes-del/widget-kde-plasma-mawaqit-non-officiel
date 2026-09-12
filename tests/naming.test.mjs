@@ -32,6 +32,7 @@ const KNOWN_STALE = [
   'getDefaultUrl',       // → Logic.DEFAULT_URL
   'getDefaultLocale',    // → Logic.DEFAULT_LOCALE
   'xhrObj',              // → xhr (TimeoutTimer parent dedup)
+  'MAWAQIT_URL_RE',      // → parseMawaqitUrl (F-06 : regex non ancrée supprimée)
   'applyFridayOverride', // removed — Dhuhr-as-Jumuah logic inlined elsewhere
 ]
 

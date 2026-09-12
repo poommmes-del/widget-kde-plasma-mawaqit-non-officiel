@@ -167,7 +167,12 @@ Item {
     }
     function currentUrl() {
         const raw = (settings.targetUrl || "").trim()
-        return Logic.normalizeMawaqitUrl(raw.length > 0 ? raw : defaultUrl, defaultUrl)
+        const normalized = Logic.normalizeMawaqitUrl(raw.length > 0 ? raw : defaultUrl, defaultUrl)
+        // F-06 : canonisation via parse strict quand l'URL est valide ; les
+        // saisines illisibles ressortent inchangées (normalisées seules) —
+        // c'est hasValidTargetUrl() qui les signale, jamais ce getter.
+        const parsed = Logic.parseMawaqitUrl(normalized)
+        return parsed ? parsed.canonical : normalized
     }
     function setTargetUrl(url) {
         // Single source of truth for target URL writes. The Connections

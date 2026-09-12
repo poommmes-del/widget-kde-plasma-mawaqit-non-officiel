@@ -7,12 +7,15 @@ const config = read('contents/config/main.xml')
 assert.match(config, /<entry name="targetUrl" type="String">\s*<default>\s*<\/default>/)
 assert.match(config, /<entry name="cachedWeatherUuid" type="String">/)
 
-// configMain URL regex : pas de query/fragment
+// configMain URL : F-06 — validation déléguée au parseur strict logic.js,
+// plus de RegularExpressionValidator local sur le champ URL.
 const configMain = read('contents/ui/configMain.qml')
-// Doit avoir le pattern allowlist mawaqit.net
+// Doit avoir le pattern allowlist mawaqit.net (placeholder / avertissement)
 assert.match(configMain, /mawaqit\.net/)
-// Slug chars : exclusion explicite de / ? et # (le + final)
-assert.match(configMain, /\[\^[^a-zA-Z]*\?#\]\+/)
+// Le champ URL valide désormais via parseMawaqitUrl (parseur unique F-06).
+assert.match(configMain, /Logic\.parseMawaqitUrl/)
+// Le validateur regex local du champ URL a disparu ( remplacé par le parseur).
+assert.doesNotMatch(configMain, /validator:\s*RegularExpressionValidator\s*\{\s*\n\s*regularExpression:\s*\/\^https/)
 // Pas de clause (?:\?.*)? ni (?:#.*)? à la fin (sub-clauses optionnelles
 // qui ouvraient la porte à un payload GET arbitraire).
 assert.equal(configMain.includes('?\\.*)?'), false, 'configMain must not allow ?.* query strings')

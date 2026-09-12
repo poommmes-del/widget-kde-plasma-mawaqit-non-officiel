@@ -20,6 +20,7 @@ const {
   isFriday,
   isValidMawaqitUrl,
   extractSlugFromMawaqitUrl,
+  parseMawaqitUrl,
   extractConfData,
   extractMosqueUuid,
   parseMawaqitWeather,
@@ -53,6 +54,7 @@ assert.equal(typeof mapDailyPrayerTimes, "function");
 assert.equal(typeof computeNextPrayer, "function");
 assert.equal(typeof isValidMawaqitUrl, "function");
 assert.equal(typeof extractSlugFromMawaqitUrl, "function");
+assert.equal(typeof parseMawaqitUrl, "function");
 assert.equal(typeof extractConfData, "function");
 assert.equal(typeof normalizeAnnouncements, "function");
 assert.equal(typeof isSafeRemoteImageUrl, "function");
@@ -149,6 +151,102 @@ check("isValidMawaqitUrl accepts valid URL", () => {
     assert.equal(isValidMawaqitUrl("https://mawaqit.net/fr/mosqueederueil"), true)
     assert.equal(isValidMawaqitUrl("https://example.com/fr/mosque"), false)
     assert.equal(extractSlugFromMawaqitUrl("https://mawaqit.net/fr/mosqueederueil"), "mosqueederueil")
+})
+
+// === F-06: parseur strict et canonique — parseMawaqitUrl ===
+
+check("parseMawaqitUrl canonicalise le format desktop", () => {
+    const p = parseMawaqitUrl("https://mawaqit.net/fr/mosqueederueil")
+    assert.deepEqual({ canonical: p.canonical, lang: p.lang, slug: p.slug, isMobile: p.isMobile }, {
+        canonical: "https://mawaqit.net/fr/mosqueederueil",
+        lang: "fr",
+        slug: "mosqueederueil",
+        isMobile: false
+    })
+})
+
+check("parseMawaqitUrl accepte /m/ et retire www dans le canonique", () => {
+    const p = parseMawaqitUrl("https://www.mawaqit.net/ar/m/grand-mosquee")
+    assert.equal(p.canonical, "https://mawaqit.net/ar/m/grand-mosquee")
+    assert.equal(p.lang, "ar")
+    assert.equal(p.slug, "grand-mosquee")
+    assert.equal(p.isMobile, true)
+})
+
+check("parseMawaqitUrl tolère espaces périphériques et charset slug complet", () => {
+    const p = parseMawaqitUrl("  https://mawaqit.net/fr/aA0._~-  ")
+    assert.equal(p.slug, "aA0._~-")
+    assert.equal(p.canonical, "https://mawaqit.net/fr/aA0._~-")
+})
+
+check("parseMawaqitUrl rejette query, fragment, chemin extra, trailing slash", () => {
+    // Reproduction F-06 inversée : les deux premiers étaient ACCEPTÉS avant.
+    assert.equal(parseMawaqitUrl("https://mawaqit.net/fr/slug?x=1"), null)
+    assert.equal(parseMawaqitUrl("https://mawaqit.net/fr/slug/extra"), null)
+    assert.equal(parseMawaqitUrl("https://mawaqit.net/fr/slug#frag"), null)
+    assert.equal(parseMawaqitUrl("https://mawaqit.net/fr/slug/"), null)
+    assert.equal(parseMawaqitUrl("https://mawaqit.net/fr//slug"), null)
+    assert.equal(parseMawaqitUrl("https://mawaqit.net/fr/m/"), null)
+})
+
+check("parseMawaqitUrl exige le protocole https exact (pas de substitution)", () => {
+    assert.equal(parseMawaqitUrl("http://mawaqit.net/fr/slug"), null)
+    assert.equal(parseMawaqitUrl("HTTPS://mawaqit.net/fr/slug"), null)
+    assert.equal(parseMawaqitUrl("ftp://mawaqit.net/fr/slug"), null)
+    assert.equal(parseMawaqitUrl("mawaqit.net/fr/slug"), null)
+    assert.equal(parseMawaqitUrl("/fr/mosquee"), null)
+    assert.equal(parseMawaqitUrl("https:/mawaqit.net/fr/slug"), null)
+})
+
+check("parseMawaqitUrl rejette port et credentials", () => {
+    assert.equal(parseMawaqitUrl("https://mawaqit.net:443/fr/slug"), null)
+    assert.equal(parseMawaqitUrl("https://mawaqit.net:8443/fr/slug"), null)
+    assert.equal(parseMawaqitUrl("https://user@mawaqit.net/fr/slug"), null)
+    assert.equal(parseMawaqitUrl("https://mawaqit.net@evil.net/fr/slug"), null)
+})
+
+check("parseMawaqitUrl rejette sous-domaines hostiles et host en majuscules", () => {
+    assert.equal(parseMawaqitUrl("https://mawaqit.net.evil.com/fr/slug"), null)
+    assert.equal(parseMawaqitUrl("https://fr.mawaqit.net/fr/slug"), null)
+    assert.equal(parseMawaqitUrl("https://xwww.mawaqit.net/fr/slug"), null)
+    assert.equal(parseMawaqitUrl("https://MAWAQIT.NET/fr/slug"), null)
+    assert.equal(parseMawaqitUrl("https://mawaqit.invalid/fr/slug"), null)
+})
+
+check("parseMawaqitUrl exige lang 2 minuscules et slug non vide [A-Za-z0-9._~-]", () => {
+    assert.equal(parseMawaqitUrl("https://mawaqit.net/FR/slug"), null)
+    assert.equal(parseMawaqitUrl("https://mawaqit.net/f/slug"), null)
+    assert.equal(parseMawaqitUrl("https://mawaqit.net/fra/slug"), null)
+    assert.equal(parseMawaqitUrl("https://mawaqit.net/fr"), null)
+    assert.equal(parseMawaqitUrl("https://mawaqit.net/"), null)
+    assert.equal(parseMawaqitUrl("https://mawaqit.net"), null)
+    assert.equal(parseMawaqitUrl("https://mawaqit.net/fr/sl g"), null)
+    assert.equal(parseMawaqitUrl("https://mawaqit.net/fr/sl%2Fx"), null)
+    assert.equal(parseMawaqitUrl("https://mawaqit.net/fr/sl#x"), null)
+})
+
+check("parseMawaqitUrl rejette non-string et vide", () => {
+    assert.equal(parseMawaqitUrl(""), null)
+    assert.equal(parseMawaqitUrl(null), null)
+    assert.equal(parseMawaqitUrl(undefined), null)
+    assert.equal(parseMawaqitUrl(42), null)
+    assert.equal(parseMawaqitUrl({}), null)
+})
+
+check("isValidMawaqitUrl = parseMawaqitUrl !== null (ancres F-06)", () => {
+    // Reproduction exacte de review.md F-06 : ces deux cas rentraient true.
+    assert.equal(isValidMawaqitUrl("https://mawaqit.net/fr/slug?x=1"), false)
+    assert.equal(isValidMawaqitUrl("https://mawaqit.net/fr/slug/extra"), false)
+    assert.equal(isValidMawaqitUrl("https://mawaqit.net/fr/slug"), true)
+    assert.equal(isValidMawaqitUrl("https://mawaqit.net/fr/m/slug"), true)
+})
+
+check("extractSlugFromMawaqitUrl ne retourne JAMAIS m pour /fr/m/slug", () => {
+    // Reproduction F-06 : retournait "m" avant le correctif.
+    assert.equal(extractSlugFromMawaqitUrl("https://mawaqit.net/fr/m/slug"), "slug")
+    assert.equal(extractSlugFromMawaqitUrl("https://mawaqit.net/fr/mosqueederueil"), "mosqueederueil")
+    assert.equal(extractSlugFromMawaqitUrl("https://mawaqit.net/fr/slug/extra"), "")
+    assert.equal(extractSlugFromMawaqitUrl("https://evil.net/fr/slug"), "")
 })
 
 check("extractConfFromSearchResponse empty array returns null", () => {
@@ -576,5 +674,17 @@ check("buildSearchApiUrl encodes the query word", () => {
 check("buildMobilePageUrl builds slug mobile link with locale", () => {
   assert.equal(extra.buildMobilePageUrl("", "FR", "mosqueederueil"),
     "https://mawaqit.net/fr/m/mosqueederueil")
+})
+
+check("buildMobilePageUrl derive from parsed canonical URL (F-06)", () => {
+  // Branche URL (sans slug) : passe par parseMawaqitUrl → www retiré, lang
+  // canonique, jamais de double /m/ sur une URL mobile déjà canonique.
+  assert.equal(extra.buildMobilePageUrl("https://www.mawaqit.net/ar/mosquee", "", ""),
+    "https://mawaqit.net/ar/m/mosquee")
+  assert.equal(extra.buildMobilePageUrl("https://mawaqit.net/fr/m/mosquee", "", ""),
+    "https://mawaqit.net/fr/m/mosquee")
+  // http:// n'est pas substitué par le parseur → pas d'URL mobile.
+  assert.equal(extra.buildMobilePageUrl("http://mawaqit.net/fr/mosquee", "", ""), "")
+  assert.equal(extra.buildMobilePageUrl("https://mawaqit.net/fr/slug?x=1", "", ""), "")
 })
 console.log("logic tests passed (" + passed + " asserts)")

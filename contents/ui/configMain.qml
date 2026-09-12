@@ -3,6 +3,7 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import QtQml
 import org.kde.kirigami as Kirigami
+import "logic.js" as Logic
 
 Kirigami.FormLayout {
     id: configRoot
@@ -15,14 +16,23 @@ Kirigami.FormLayout {
     property alias cfg_enableSound: soundCheck.checked
     property alias cfg_enableGeoLocation: geoCheck.checked
 
+    // F-06 : plus de RegularExpressionValidator (le regex local refusait le
+    // format documenté /<lang>/m/<slug> et dupliquait la validation). Le
+    // champ accepte toute saisie ; la validation stricte vient du parseur
+    // unique Logic.parseMawaqitUrl et l'avertissement inline prévient avant
+    // même l'Apply (le fetcher affiche « URL invalide » en secours).
     TextField {
         id: urlField
         Kirigami.FormData.label: i18n("URL de la mosquée:")
         placeholderText: "https://mawaqit.net/fr/mosqueederueil"
         Layout.fillWidth: true
-        validator: RegularExpressionValidator {
-            regularExpression: /^https:\/\/(?:www\.)?mawaqit\.net\/[A-Za-z]{2}\/[^/?#]+\/?$/i
-        }
+    }
+
+    Kirigami.InlineMessage {
+        visible: urlField.text.length > 0 && !Logic.parseMawaqitUrl(urlField.text)
+        type: Kirigami.MessageType.Warning
+        text: i18n("URL invalide — attendu https://mawaqit.net/<lang>/[m/]<mosquée>") // qmllint disable unqualified
+        Layout.fillWidth: true
     }
 
     TextField {

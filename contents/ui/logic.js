@@ -1,6 +1,5 @@
 .pragma library
 
-const MAWAQIT_URL_RE = /^https:\/\/(?:www\.)?mawaqit\.net\/[A-Za-z]{2}(?:\/|$)([^/?#]+)/i
 const DEFAULT_CACHE_TTL_MS = 24 * 60 * 60 * 1000
 const DEFAULT_WEATHER_CACHE_TTL_MS = 45 * 60 * 1000
 const DEFAULT_MAX_RETRY_COUNT = 3
@@ -49,6 +48,59 @@ function parseGeoCity(jsonText) {
 const TIME_RE = /^\d{1,2}:\d{2}$/
 const SAFE_SEARCH_RE = /^[A-Za-z0-9 \-'’àâäéèêëïîôöùûüçÀÂÄÉÈÊËÏÎÔÖÙÛÜÇ]+$/
 
+// Parseur URL strict et canonique (F-06) — source de vérité UNIQUE.
+// Le moteur JS de QML (V4) n'expose pas de global URL fiable : parsing
+// manuel, regex simples (compatibles Node ET QML V4 — vérifié qmltest).
+// Retourne { canonical, lang, slug, isMobile } ou null :
+// - protocole « https:// » exact en minuscules — http:// est REFUSÉ, jamais
+//   substitué ici (normalizeMawaqitUrl garde son rôle legacy « préfixer
+//   https:// » en amont, sans valider quoi que ce soit d'autre) ;
+// - hostname exactement mawaqit.net ou www.mawaqit.net (allowlist stricte :
+//   pas de sous-domaine, pas de mawaqit.net.evil.com, pas de port, pas de
+//   credentials — tout écart dans la section autorité échoue la comparaison) ;
+// - ni query (?), ni fragment (#) ;
+// - chemin exactement /<lang>/<slug> ou /<lang>/m/<slug>, lang = 2 lettres
+//   minuscules, slug = 1+ caractères [A-Za-z0-9._~-], rien de plus après
+//   (chemin extra, segment vide et trailing slash donc rejetés) ;
+// - canonical = https://mawaqit.net/<lang>/[m/]<slug>, www retiré.
+const URL_LANG_RE = /^[a-z]{2}$/
+const URL_SLUG_RE = /^[A-Za-z0-9._~-]+$/
+
+function parseMawaqitUrl(raw) {
+    if (typeof raw !== "string") return null
+    const text = raw.trim()
+    if (text.slice(0, 8) !== "https://") return null
+    const rest = text.slice(8)
+    const slash = rest.indexOf("/")
+    const host = slash === -1 ? rest : rest.slice(0, slash)
+    const path = slash === -1 ? "" : rest.slice(slash)
+    if (host !== "mawaqit.net" && host !== "www.mawaqit.net") return null
+    if (path.indexOf("?") !== -1 || path.indexOf("#") !== -1) return null
+    const segments = path.split("/")
+    // "/fr/slug" → ["", "fr", "slug"] ; "/fr/m/slug" → ["", "fr", "m", "slug"]
+    let lang, slug, isMobile
+    if (segments.length === 3) {
+        lang = segments[1]
+        slug = segments[2]
+        isMobile = false
+    } else if (segments.length === 4 && segments[2] === "m") {
+        lang = segments[1]
+        slug = segments[3]
+        isMobile = true
+    } else {
+        return null
+    }
+    if (!URL_LANG_RE.test(lang) || !URL_SLUG_RE.test(slug)) return null
+    return {
+        canonical: "https://mawaqit.net/" + lang + "/" + (isMobile ? "m/" : "") + slug,
+        lang: lang,
+        slug: slug,
+        isMobile: isMobile
+    }
+}
+
+// Legacy : préfixe https:// si absent. NE valide rien (F-06) — la validation
+// stricte appartient exclusivement à parseMawaqitUrl.
 function normalizeMawaqitUrl(raw, fallbackUrl) {
     const text = (raw || "").trim()
     if (!text) return fallbackUrl || ""
@@ -56,14 +108,12 @@ function normalizeMawaqitUrl(raw, fallbackUrl) {
 }
 
 function isValidMawaqitUrl(raw) {
-    const url = normalizeMawaqitUrl(raw, "")
-    return MAWAQIT_URL_RE.test(url)
+    return parseMawaqitUrl(raw) !== null
 }
 
 function extractSlugFromMawaqitUrl(raw) {
-    const url = normalizeMawaqitUrl(raw, "")
-    const match = url.match(MAWAQIT_URL_RE)
-    return match && match[1] ? match[1] : ""
+    const parsed = parseMawaqitUrl(raw)
+    return parsed ? parsed.slug : ""
 }
 
 function buildSearchApiUrl(slug) {
@@ -129,15 +179,16 @@ function mapMawaqitWeatherIcon(icon) {
     return mapWeatherDescToIcon(key)
 }
 
+// URL mobile : dérivée du parse canonique (F-06). Slug explicite prioritaire
+// (branch search), sinon parse strict de l'URL — jamais de double /m/.
 function buildMobilePageUrl(rawUrl, locale, slug) {
     const lang = ((locale || "fr").trim() || "fr").toLowerCase()
     if (slug) {
         return "https://mawaqit.net/" + lang + "/m/" + encodeURIComponent(slug)
     }
-    const normalized = normalizeMawaqitUrl(rawUrl || "", "")
-    const match = normalized.match(/^https:\/\/(?:www\.)?mawaqit\.net\/([A-Za-z]{2})\/([^/?#]+)/i)
-    if (!match) return ""
-    return "https://mawaqit.net/" + match[1].toLowerCase() + "/m/" + match[2]
+    const parsed = parseMawaqitUrl(rawUrl || "")
+    if (!parsed) return ""
+    return "https://mawaqit.net/" + parsed.lang + "/m/" + parsed.slug
 }
 
 function isSafeSearchInput(raw) {

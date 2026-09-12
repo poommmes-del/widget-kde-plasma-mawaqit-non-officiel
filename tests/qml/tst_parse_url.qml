@@ -1,0 +1,39 @@
+import QtQuick 2.15
+import QtTest 1.3
+import "../../contents/ui/logic.js" as Logic
+
+// F-06 — le parseur strict doit se comporter à l'identique sous le moteur
+// JS QML (V4) et sous Node : pas de global URL, regex simples uniquement.
+TestCase {
+    name: "ParseMawaqitUrlQml"
+
+    function test_canonical_desktop() {
+        const p = Logic.parseMawaqitUrl("https://mawaqit.net/fr/mosqueederueil")
+        verify(p !== null)
+        compare(p.lang, "fr")
+        compare(p.slug, "mosqueederueil")
+        compare(p.isMobile, false)
+        compare(p.canonical, "https://mawaqit.net/fr/mosqueederueil")
+    }
+
+    function test_mobile_never_extracts_m() {
+        const p = Logic.parseMawaqitUrl("https://mawaqit.net/fr/m/slug")
+        verify(p !== null)
+        compare(p.slug, "slug")
+        compare(p.isMobile, true)
+        compare(Logic.extractSlugFromMawaqitUrl("https://mawaqit.net/fr/m/slug"), "slug")
+    }
+
+    function test_www_is_stripped_from_canonical() {
+        const p = Logic.parseMawaqitUrl("https://www.mawaqit.net/ar/m/x")
+        verify(p !== null)
+        compare(p.canonical, "https://mawaqit.net/ar/m/x")
+    }
+
+    function test_rejects_query_extra_path_and_http() {
+        compare(Logic.isValidMawaqitUrl("https://mawaqit.net/fr/slug?x=1"), false)
+        compare(Logic.isValidMawaqitUrl("https://mawaqit.net/fr/slug/extra"), false)
+        compare(Logic.isValidMawaqitUrl("http://mawaqit.net/fr/slug"), false)
+        compare(Logic.isValidMawaqitUrl("https://mawaqit.net.evil.com/fr/slug"), false)
+    }
+}
