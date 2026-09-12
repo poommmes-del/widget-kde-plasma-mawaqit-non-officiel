@@ -15,7 +15,10 @@ TestCase {
         created = []
     }
 
-    function createBackend() {
+    // props (optionnel) : valeurs appliquées aux settings AVANT la création
+    // du backend — nécessaire pour tester les chemins cache de
+    // Component.onCompleted (cachedConfData doit exister avant onCompleted).
+    function createBackend(props) {
         const comp = Qt.createComponent("../../contents/ui/MawaqitBackend.qml")
         compare(comp.status, Component.Ready, comp.errorString())
         const settings = Qt.createQmlObject(
@@ -36,6 +39,9 @@ TestCase {
             'property string cachedAnnouncementsSlug: ""\n' +
             'property string cachedMosqueUuid: ""\n}',
             this, "FakeSettings")
+        if (props) {
+            for (const k in props) settings[k] = props[k]
+        }
         const b = comp.createObject(this, { settings: settings })
         verify(b !== null)
         b.timersActive = false
@@ -283,6 +289,82 @@ TestCase {
         const stale = f.activeFetchId - 1
         f.handleNonRetryableFailure(stale, 404)
         compare(fx.st.statusText, "SENTINELLE", "stale fetch id ignored")
+    }
+
+    // === F-09/F-16 : validation du DTO conf avant application ===
+    // Pas de réseau : le backend est créé sans targetUrl (fetch gate) ; les
+    // handlers de réponse sont pilotés directement avec des payloads fixes.
+
+    function test_api_invalid_payload_never_marks_uptodate() {
+        const b = createBackend()
+        const f = b.pFetcher
+        const payload = JSON.stringify([{ slug: "", name: "X",
+            times: ["xx:yy", "xx:yy", "xx:yy", "xx:yy", "xx:yy", "xx:yy"] }])
+        f.handleApiResponse(f.activeFetchId, payload, "")
+        verify(b.statusText !== "À jour", "invalid payload must not set À jour, got: " + b.statusText)
+        compare(b.mosqueName, "", "invalid payload must not be applied")
+        verify(b.dailyPrayerTimes.length === 0)
+        compare(b.pCache.getProperty("cachedConfData", ""), "", "invalid payload must not be cached")
+    }
+
+    function test_api_valid_5slot_payload_propagates_shuruq() {
+        const b = createBackend()
+        const f = b.pFetcher
+        const payload = JSON.stringify([{ slug: "", name: "Mosquee Ok", localisation: "Lyon",
+            times: ["05:00", "13:00", "16:00", "19:00", "21:00"], shuruq: "06:30", jumua: "13:15" }])
+        f.handleApiResponse(f.activeFetchId, payload, "")
+        compare(b.statusText, "À jour")
+        compare(b.mosqueName, "Mosquee Ok")
+        verify(b.dailyPrayerTimes.length === 6)
+        compare(b.dailyPrayerTimes[1], "06:30", "shuruq propagé au slot 1")
+        verify(b.pCache.getProperty("cachedConfData", "").length > 0, "payload valide mis en cache")
+    }
+
+    function test_fallback_invalid_payload_never_marks_uptodate() {
+        const b = createBackend()
+        const f = b.pFetcher
+        const html = '<script>let confData = {"name":"X","slug":"",' +
+            '"times":["xx:yy","xx:yy","xx:yy","xx:yy","xx:yy","xx:yy"]}</script>'
+        f.handleFallbackResponse(f.activeFetchId, html)
+        verify(b.statusText !== "À jour", "invalid fallback must not set À jour, got: " + b.statusText)
+        compare(b.mosqueName, "", "invalid fallback must not be applied")
+        compare(b.pCache.getProperty("cachedConfData", ""), "", "invalid fallback must not be cached")
+    }
+
+    function test_fallback_valid_payload_applies() {
+        const b = createBackend()
+        const f = b.pFetcher
+        const html = '<script>let confData = {"name":"Fallback Ok","slug":"",' +
+            '"times":["05:00","06:30","13:00","16:00","19:00","21:00"],"jumua":"13:15"}</script>'
+        f.handleFallbackResponse(f.activeFetchId, html)
+        compare(b.statusText, "À jour")
+        compare(b.mosqueName, "Fallback Ok")
+        verify(b.dailyPrayerTimes.length === 6)
+    }
+
+    function test_invalid_cached_payload_ignored_and_purged() {
+        const b = createBackend({
+            cachedConfData: JSON.stringify({ name: "Bad", slug: "", jumua: "",
+                times: ["xx:yy", "xx:yy", "xx:yy", "xx:yy", "xx:yy"] }),
+            cachedConfDataVersion: 2,
+            cachedConfSlug: "",
+            cachedConfDataTs: Math.floor(Date.now() / 1000)
+        })
+        compare(b.mosqueName, "", "cached payload invalide ne doit pas être appliqué")
+        verify(b.dailyPrayerTimes.length === 0)
+        verify(b.statusText !== "À jour")
+        compare(b.pCache.getProperty("cachedConfData", ""), "", "payload invalide purgé du cache")
+    }
+
+    function test_valid_cached_payload_applied() {
+        const b = createBackend({
+            cachedConfData: JSON.stringify({ name: "Cache OK", slug: "", jumua: "",
+                times: ["05:00", "06:30", "13:00", "16:00", "19:00", "21:00"] }),
+            cachedConfDataVersion: 2,
+            cachedConfSlug: "",
+            cachedConfDataTs: Math.floor(Date.now() / 1000)
+        })
+        compare(b.mosqueName, "Cache OK", "payload valide doit être appliqué depuis le cache")
     }
 
     // === Smoke load composants (guard #11) ===

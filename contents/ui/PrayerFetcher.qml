@@ -192,18 +192,7 @@ Item {
         const url = Logic.buildSearchApiUrl(slug)
         const handle = Net.httpGetAsync(url,
             function(result) {
-                if (state._destroyed) return
-                if (fetchId !== activeFetchId) return
-                apiTimeoutTimer.stop()
-                const conf = Logic.extractConfFromSearchResponse(result.responseText, slug)
-                if (conf) {
-                    state.isLoading = false
-                    state.applyConfData(conf)
-                    persistPrayerCache(conf, slug)
-                    state.statusText = i18n("À jour")
-                } else {
-                    handleApiFetchFailure(fetchId, i18n("Erreur de format API"))
-                }
+                handleApiResponse(fetchId, result.responseText, slug)
             },
             function(err) {
                 if (state._destroyed) return
@@ -242,6 +231,27 @@ Item {
         state.statusText = i18n("Mosquée introuvable ou accès refusé (HTTP %1)", status)
     }
 
+    // Settlement succès API (F-09) : validation stricte du DTO AVANT toute
+    // application. Payload invalide → chemin d'échec (fallback/retry),
+    // pas de cache, jamais "À jour", dernier cache sain conservé.
+    function handleApiResponse(fetchId, responseText, slug) {
+        if (!state || state._destroyed) return
+        if (fetchId !== activeFetchId) return
+        apiTimeoutTimer.stop()
+        const raw = Logic.extractConfFromSearchResponse(responseText, slug)
+        // extract valide déjà ; re-normaliser est neutre et garantit
+        // qu'aucun DTO non validé n'atteint applyConfData.
+        const conf = raw ? Logic.normalizeConfPayload(raw, slug) : null
+        if (conf) {
+            state.isLoading = false
+            state.applyConfData(conf)
+            persistPrayerCache(conf, slug)
+            state.statusText = i18n("À jour")
+        } else {
+            handleApiFetchFailure(fetchId, i18n("Erreur de format API"))
+        }
+    }
+
     function handleApiFetchFailure(fetchId, reason) {
         if (!state) return
         if (state.settings.enableHtmlFallback) {
@@ -264,25 +274,36 @@ Item {
         scheduleRetry()
     }
 
+    // Settlement succès fallback HTML (F-09) : extractConfData NE valide pas
+    // (le HTML publie d'autres formes) — la validation stricte a lieu ici,
+    // avant toute application. La garde slug d'origine (!slug || slug cible)
+    // vit désormais dans normalizeConfPayload (divergence → null).
+    // Payload invalide : pas de cache, jamais "À jour", dernier cache sain
+    // conservé, on schedule un retry comme avant.
+    function handleFallbackResponse(fetchId, responseText) {
+        if (!state || state._destroyed) return
+        if (fetchId !== activeFetchId) return
+        htmlFallbackTimeoutTimer.stop()
+        state.isLoading = false
+        const raw = Logic.extractConfData(responseText)
+        const conf = raw ? Logic.normalizeConfPayload(raw, state.currentSlug()) : null
+        if (conf) {
+            state.applyConfData(conf)
+            persistPrayerCache(conf, state.currentSlug())
+            state.statusText = i18n("À jour")
+            return
+        }
+        state.statusText = i18n("Erreur de format (fallback)")
+        scheduleRetry()
+    }
+
     function fetchFromHtmlFallback(fetchId, reason) {
         if (!state) return
         if (state._dbg) state._dbg("API failed, using HTML fallback: " + reason)
         const fallbackUrl = state.currentUrl()
         const handle = Net.httpGetAsync(fallbackUrl,
             function(result) {
-                if (state._destroyed) return
-                if (fetchId !== activeFetchId) return
-                htmlFallbackTimeoutTimer.stop()
-                state.isLoading = false
-                const conf = Logic.extractConfData(result.responseText)
-                if (conf && (!conf.slug || conf.slug === state.currentSlug())) {
-                    state.applyConfData(conf)
-                    persistPrayerCache(conf, state.currentSlug())
-                    state.statusText = i18n("À jour")
-                    return
-                }
-                state.statusText = i18n("Erreur de format (fallback)")
-                scheduleRetry()
+                handleFallbackResponse(fetchId, result.responseText)
             },
             function(err) {
                 if (state._destroyed) return

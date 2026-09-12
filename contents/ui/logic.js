@@ -9,6 +9,8 @@ const MAX_HTML_PARSE_BYTES = 2 * 1024 * 1024  // 2MB cap, DoS defense
 const MAX_SEARCH_INPUT_LENGTH = 256
 const MAX_SEARCH_RESULTS = 25
 const MAX_SEARCH_RESULT_TEXT_LENGTH = 160
+// Bornes du DTO conf normalisé (F-16) : champs texte du payload distant.
+const MAX_CONF_TEXT_LENGTH = 160
 // Cap conf cache payload. Normal responses are <10KB. 256KB leaves headroom
 // for unusual mosque pages (many announcements) but blocks a pathological
 // response from filling the config file / disk.
@@ -241,6 +243,74 @@ function normalizeAnnouncements(raw) {
     return items
 }
 
+// UUID stricte du DTO conf (F-16) — même motif que la récupération météo du
+// backend ; ancrée, hexadécimale, insensible à la casse.
+const CONF_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+function normalizeConfText(raw) {
+    if (typeof raw !== "string") return ""
+    return raw.trim().slice(0, MAX_CONF_TEXT_LENGTH)
+}
+
+function normalizeMosqueUuid(raw) {
+    const value = typeof raw === "string" ? raw.trim() : ""
+    return CONF_UUID_RE.test(value) ? value : ""
+}
+
+// Validation stricte du DTO conf AVANT application/cache (F-09, F-16).
+// Retourne un objet strict (clés fixes) ou null si le payload est
+// inutilisable. Règles :
+// - name/city : chaînes bornées (160 car.), défaut "" ;
+// - times : 5 ou 6 entrées valides (isValidTime) ; <5 ou >6 → null.
+//   5 entrées ⇒ le champ séparé `shuruq` est obligatoire et valide ;
+//   le résultat interne est toujours normalisé à 6 slots (shuruq inséré
+//   en index 1, convention mapDailyPrayerTimes) ;
+// - jumua/jumua2 : "" ou horaire valide, sinon null ;
+// - uuid (ou mosqueUuid) : regex stricte, défaut "" ;
+// - slug : doit égaler expectedSlug si fourni ; vide → complété par la
+//   cible (le fallback HTML publie des confData sans slug) ;
+// - announcements : normalisées via normalizeAnnouncements.
+function normalizeConfPayload(raw, expectedSlug) {
+    if (!raw || typeof raw !== "object") return null
+    const rawTimes = raw.times
+    if (!Array.isArray(rawTimes) || rawTimes.length < 5 || rawTimes.length > 6) return null
+    const times = []
+    for (let i = 0; i < rawTimes.length; ++i) {
+        if (!isValidTime(rawTimes[i])) return null
+        times.push(rawTimes[i])
+    }
+    let shuruq = typeof raw.shuruq === "string" ? raw.shuruq.trim() : ""
+    if (times.length === 5) {
+        // 5 slots = shuruq absent du tableau : le champ séparé est obligatoire.
+        if (!isValidTime(shuruq)) return null
+        times.splice(1, 0, shuruq)
+    } else if (!shuruq) {
+        // 6 slots : times[1] EST le shuruq (convention API/HTML).
+        shuruq = times[1]
+    }
+    const jumua = typeof raw.jumua === "string" ? raw.jumua.trim() : ""
+    if (jumua && !isValidTime(jumua)) return null
+    const jumua2 = typeof raw.jumua2 === "string" ? raw.jumua2.trim() : ""
+    if (jumua2 && !isValidTime(jumua2)) return null
+    let slug = typeof raw.slug === "string" ? raw.slug.trim() : ""
+    const target = typeof expectedSlug === "string" ? expectedSlug.trim() : ""
+    if (target) {
+        if (slug && slug !== target) return null
+        slug = target
+    }
+    return {
+        name: normalizeConfText(raw.name),
+        city: normalizeConfText(raw.city),
+        times: times,
+        shuruq: shuruq,
+        jumua: jumua,
+        jumua2: jumua2,
+        slug: slug,
+        mosqueUuid: normalizeMosqueUuid(raw.mosqueUuid || raw.uuid),
+        announcements: normalizeAnnouncements(raw.announcements)
+    }
+}
+
 function extractConfFromSearchResponse(responseText, expectedSlug) {
     if (!responseText) return null
     try {
@@ -257,16 +327,19 @@ function extractConfFromSearchResponse(responseText, expectedSlug) {
             }
             if (!picked) return null
         }
-        return {
-            name: picked.name || "",
-            city: picked.localisation || "",
-            times: Array.isArray(picked.times) ? picked.times : [],
-            jumua: picked.jumua || "",
-            jumua2: picked.jumua2 || "",
-            slug: picked.slug || expectedSlug,
-            mosqueUuid: picked.uuid || "",
+        // F-09/F-16 : le DTO de l'API passe par la validation stricte — un
+        // payload aux horaires invalides/malformés ne sort plus d'ici.
+        return normalizeConfPayload({
+            name: picked.name,
+            city: picked.localisation,
+            times: picked.times,
+            shuruq: picked.shuruq,
+            jumua: picked.jumua,
+            jumua2: picked.jumua2,
+            slug: picked.slug,
+            mosqueUuid: picked.uuid,
             announcements: []
-        }
+        }, expectedSlug)
     } catch (e) {
         return null
     }

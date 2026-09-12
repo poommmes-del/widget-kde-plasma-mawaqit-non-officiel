@@ -304,6 +304,9 @@ Item {
     // subsystems — callers that want weather also called explicitly
     // via `applyConfData` (or `pFetcher.fetchWeather` when only the
     // UUID is known, e.g. UUID recovery from cache).
+    // Contrat (F-16) : le payload est déjà normalisé par le caller
+    // (Logic.normalizeConfPayload — API, fallback HTML, cache) : `times`
+    // compte exactement 6 slots valides, `shuruq`/`jumua`/`jumua2` bornés.
     function updateNextPrayer(conf) {
         mosqueName = conf.name || ""
         // CONDITIONNEL : un payload sans UUID (fallback HTML sans div weather)
@@ -524,13 +527,25 @@ Item {
         }
         if (cached && cachedSlug === slug) {
             try {
-                applyConfData(cached)
-                pFetcher.fetchAnnouncements()
-                const tsSec = Number(settings.cachedConfDataTs || 0)
-                const ageMs = Math.max(0, (Math.floor(Date.now() / 1000) - tsSec) * 1000)
-                const fresh = cachedConfVersion === cacheSchemaVersion && ageMs <= cacheTtlMs
-                if (!fresh) {
-                    statusText = i18n("Données en cache (possiblement anciennes)")
+                // F-09/F-16 : le payload relu du cache repasse par la
+                // validation stricte avant application. Un DTO invalide
+                // (ancien format 5 slots sans shuruq, horaires corrompus)
+                // est ignoré ET purgé ciblés — le fetch réseau suivant
+                // reprendra la main ; le dernier cache valide, lui, reste.
+                const normalizedCached = Logic.normalizeConfPayload(cached, slug)
+                if (normalizedCached) {
+                    applyConfData(normalizedCached)
+                    pFetcher.fetchAnnouncements()
+                    const tsSec = Number(settings.cachedConfDataTs || 0)
+                    const ageMs = Math.max(0, (Math.floor(Date.now() / 1000) - tsSec) * 1000)
+                    const fresh = cachedConfVersion === cacheSchemaVersion && ageMs <= cacheTtlMs
+                    if (!fresh) {
+                        statusText = i18n("Données en cache (possiblement anciennes)")
+                    }
+                } else {
+                    _dbg("Cached conf payload rejected (invalid)")
+                    pCache.clear(["cachedConfData", "cachedConfDataTs",
+                                  "cachedConfDataVersion", "cachedConfSlug"])
                 }
             } catch (e) {
                 _dbg("Cache load error: " + e)
@@ -540,12 +555,11 @@ Item {
         // search API returns [] (slug not indexed) or HTML fallback fails
         // (SPA shell). Legacy cache stored the UUID in cachedWeatherCity /
         // cachedWeatherUuid before the dedicated cachedMosqueUuid key landed.
-        const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+        // Regex stricte unique (logic.js) — même validation que le DTO conf.
         const persistedUuid = settings.cachedMosqueUuid || ""
         const legacyUuid = settings.cachedWeatherUuid || settings.cachedWeatherCity || ""
-        const recoveredUuid = UUID_RE.test(persistedUuid) ? persistedUuid
-                           : UUID_RE.test(legacyUuid) ? legacyUuid
-                           : ""
+        const recoveredUuid = Logic.normalizeMosqueUuid(persistedUuid)
+            || Logic.normalizeMosqueUuid(legacyUuid)
         if (recoveredUuid && recoveredUuid !== mosqueUuid) {
             mosqueUuid = recoveredUuid
             pFetcher.fetchWeather(mosqueUuid)

@@ -687,4 +687,108 @@ check("buildMobilePageUrl derive from parsed canonical URL (F-06)", () => {
   assert.equal(extra.buildMobilePageUrl("http://mawaqit.net/fr/mosquee", "", ""), "")
   assert.equal(extra.buildMobilePageUrl("https://mawaqit.net/fr/slug?x=1", "", ""), "")
 })
+
+// === F-09/F-16: validation stricte du DTO conf avant application ===
+const normalizeConfPayload = context.normalizeConfPayload
+const MAX_CONF_TEXT_LENGTH = getConst("MAX_CONF_TEXT_LENGTH")
+const OK_TIMES_6 = ["05:00", "06:30", "13:00", "16:00", "19:00", "21:00"]
+
+check("normalizeConfPayload existe et borne texte à 160", () => {
+    assert.equal(typeof normalizeConfPayload, "function")
+    assert.equal(MAX_CONF_TEXT_LENGTH, 160)
+})
+
+check("normalizeConfPayload rejette 6 horaires invalides (F-09)", () => {
+    const bad = { name: "M", times: ["xx:yy", "xx:yy", "xx:yy", "xx:yy", "xx:yy", "xx:yy"] }
+    assert.equal(normalizeConfPayload(bad, ""), null)
+})
+
+check("normalizeConfPayload accepte 5 slots + shuruq valide et le propage (F-09)", () => {
+    const p = normalizeConfPayload({
+        name: "M", times: ["05:00", "13:00", "16:00", "19:00", "21:00"], shuruq: "06:30"
+    }, "")
+    assert.notEqual(p, null)
+    assert.deepEqual(Array.from(p.times), ["05:00", "06:30", "13:00", "16:00", "19:00", "21:00"])
+    assert.equal(p.shuruq, "06:30")
+})
+
+check("normalizeConfPayload rejette 5 slots sans shuruq valide (F-09)", () => {
+    assert.equal(normalizeConfPayload({ times: ["05:00", "13:00", "16:00", "19:00", "21:00"] }, ""), null)
+    assert.equal(normalizeConfPayload({ times: ["05:00", "13:00", "16:00", "19:00", "21:00"], shuruq: "6:99" }, ""), null)
+    assert.equal(normalizeConfPayload({ times: ["05:00", "13:00", "16:00", "19:00", "21:00"], shuruq: "chourouk" }, ""), null)
+})
+
+check("normalizeConfPayload rejette jumua/jumua2 invalides (F-09)", () => {
+    assert.equal(normalizeConfPayload({ times: OK_TIMES_6, jumua: "99:99" }, ""), null)
+    assert.equal(normalizeConfPayload({ times: OK_TIMES_6, jumua: "pas une heure" }, ""), null)
+    assert.equal(normalizeConfPayload({ times: OK_TIMES_6, jumua2: "25:00" }, ""), null)
+    const p = normalizeConfPayload({ times: OK_TIMES_6, jumua: "", jumua2: "" }, "")
+    assert.notEqual(p, null)
+    assert.equal(p.jumua, "")
+    assert.equal(p.jumua2, "")
+})
+
+check("normalizeConfPayload rejette tableaux times malformés", () => {
+    assert.equal(normalizeConfPayload({ times: [] }, ""), null)
+    assert.equal(normalizeConfPayload({ times: ["05:00", "13:00", "16:00", "19:00"] }, ""), null)   // <5
+    assert.equal(normalizeConfPayload({ times: ["05:00", "06:30", "13:00", "16:00", "19:00", "21:00", "22:00"] }, ""), null) // >6
+    assert.equal(normalizeConfPayload({ times: "nope" }, ""), null)
+    assert.equal(normalizeConfPayload({ times: ["05:00", "06:30", "13:00", "16:00", 42, "21:00"] }, ""), null)
+})
+
+check("normalizeConfPayload rejette payloads non-objet", () => {
+    assert.equal(normalizeConfPayload(null, ""), null)
+    assert.equal(normalizeConfPayload(undefined, ""), null)
+    assert.equal(normalizeConfPayload("string", ""), null)
+    assert.equal(normalizeConfPayload(42, ""), null)
+})
+
+check("normalizeConfPayload borne name/city à 160 car. et défaut '' (F-16)", () => {
+    const p = normalizeConfPayload({
+        name: "N".repeat(MAX_CONF_TEXT_LENGTH + 200),
+        city: 42,
+        times: OK_TIMES_6
+    }, "")
+    assert.equal(p.name.length, MAX_CONF_TEXT_LENGTH)
+    assert.equal(p.city, "")
+})
+
+check("normalizeConfPayload UUID strict + slug vs expectedSlug (F-16)", () => {
+    const uuid = "102c2ea0-2f65-4f71-adba-d562a487c021"
+    assert.equal(normalizeConfPayload({ times: OK_TIMES_6, uuid: uuid }, "").mosqueUuid, uuid)
+    assert.equal(normalizeConfPayload({ times: OK_TIMES_6, mosqueUuid: uuid }, "").mosqueUuid, uuid)
+    assert.equal(normalizeConfPayload({ times: OK_TIMES_6, uuid: "not-a-uuid" }, "").mosqueUuid, "")
+    // slug : vide → complété par la cible ; divergence → rejet
+    assert.equal(normalizeConfPayload({ times: OK_TIMES_6 }, "ma-mosquee").slug, "ma-mosquee")
+    assert.equal(normalizeConfPayload({ times: OK_TIMES_6, slug: "ma-mosquee" }, "ma-mosquee").slug, "ma-mosquee")
+    assert.equal(normalizeConfPayload({ times: OK_TIMES_6, slug: "autre" }, "ma-mosquee"), null)
+})
+
+check("normalizeConfPayload normalise announcements + shuruq des 6 slots (F-16)", () => {
+    const p = normalizeConfPayload({
+        times: OK_TIMES_6,
+        announcements: [
+            { id: 1, title: "ok", isDesktop: true },
+            { title: "non desktop exclu", isDesktop: false }
+        ]
+    }, "")
+    assert.equal(p.shuruq, "06:30")   // 6 slots : times[1] EST le shuruq
+    assert.equal(p.announcements.length, 1)
+    assert.equal(p.announcements[0].title, "ok")
+})
+
+check("extractConfFromSearchResponse renvoie null sur times invalides (F-09)", () => {
+    const payload = JSON.stringify([{ slug: "t", name: "X", times: ["xx:yy", "xx:yy", "xx:yy", "xx:yy", "xx:yy", "xx:yy"] }])
+    assert.equal(extractConfFromSearchResponse(payload, "t"), null)
+})
+
+check("extractConfFromSearchResponse propage shuruq du chemin 5 slots (F-09)", () => {
+    const payload = JSON.stringify([{ slug: "t", name: "X", localisation: "L", times: ["05:00", "13:00", "16:00", "19:00", "21:00"], shuruq: "06:30" }])
+    const conf = extractConfFromSearchResponse(payload, "t")
+    assert.notEqual(conf, null)
+    assert.equal(conf.times.length, 6)
+    assert.equal(conf.times[1], "06:30")
+    assert.equal(conf.shuruq, "06:30")
+})
+
 console.log("logic tests passed (" + passed + " asserts)")
