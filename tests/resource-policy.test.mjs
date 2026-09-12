@@ -21,9 +21,27 @@ assert.doesNotMatch(configMain, /validator:\s*RegularExpressionValidator\s*\{\s*
 assert.equal(configMain.includes('?\\.*)?'), false, 'configMain must not allow ?.* query strings')
 assert.equal(configMain.includes('#\\.*)?'), false, 'configMain must not allow #.* fragments')
 
-// MediaPlayer lazy : on n'instancie qu'à l'activation
-assert.match(read('contents/ui/main.qml'), /Loader\s*\{[^}]*prayerSoundLoader/s)
-assert.match(read('contents/ui/main.qml'), /active:\s*Plasmoid\.configuration\.enableSound/)
+// F-22 : MediaPlayer lazy — Loader INACTIF par défaut (pas de pipeline audio
+// au démarrage), activé juste avant play(), idle 60 s puis désactivé ;
+// enableSound→false détruit le loader. Un seul AudioOutput (le Loader garantit).
+const mainLazy = read('contents/ui/main.qml')
+assert.match(mainLazy, /Loader\s*\{[^}]*prayerSoundLoader/s)
+assert.match(mainLazy, /active:\s*false/)
+assert.doesNotMatch(mainLazy, /active:\s*Plasmoid\.configuration\.enableSound/,
+    'F-22: loader must not bind active to enableSound (lazy, not eager)')
+assert.match(mainLazy, /prayerSoundIdleTimer/)
+assert.match(mainLazy, /onEnableSoundChanged/)
+
+// F-20 : PrayerFetcher expose `backend`, plus de shadowing de Item.state.
+const fetcherSrc = read('contents/ui/PrayerFetcher.qml')
+const backendSrc = read('contents/ui/MawaqitBackend.qml')
+assert.match(fetcherSrc, /property var backend:\s*null/)
+assert.doesNotMatch(fetcherSrc, /property var state:/)
+assert.doesNotMatch(fetcherSrc, /[^\w]state[^\w]*:\s*backend/,
+    'F-20: old `state: backend` binding must be renamed')
+assert.match(backendSrc, /backend:\s*backend/)
+assert.doesNotMatch(backendSrc, /[^\w]state:\s*backend/,
+    'F-20: MawaqitBackend must set `backend: backend`, not `state:`')
 
 const fetcher = read('contents/ui/PrayerFetcher.qml')
 assert.match(fetcher, /enableWeather/)

@@ -50,22 +50,35 @@ PlasmoidItem {
         text: ""
         iconName: "mawaqit-native"
     }
-    // MediaPlayer est lazy : on n'instancie le pipeline audio qu'à partir du
-    // moment où l'utilisateur active le son. Sinon QtMultimedia alloue des
-    // handles et un thread de mixage pour rien.
+    // MediaPlayer lazy (F-22) : le Loader est INACTIF au démarrage — on
+    // n'instancie le pipeline audio qu'à la première notification sonore
+    // effective. Sinon QtMultimedia alloue des handles et un thread de
+    // mixage pour rien. Le Loader garantit un seul AudioOutput à la fois.
     Loader {
         id: prayerSoundLoader
-        active: Plasmoid.configuration.enableSound
+        active: false
         sourceComponent: MediaPlayer {
             id: prayerSound
             audioOutput: AudioOutput {}
             source: Qt.resolvedUrl("../code/message-new-instant.oga")
         }
     }
+    // Idle unique : 60 s après le dernier play(), le loader est détruit
+    // (libère le pipeline). Reset à chaque play via restart().
+    Timer {
+        id: prayerSoundIdleTimer
+        interval: 60000
+        repeat: false
+        running: false
+        onTriggered: prayerSoundLoader.active = false
+    }
     function playPrayerSound() {
-        if (Plasmoid.configuration.enableSound && prayerSoundLoader.item) {
-            prayerSoundLoader.item.play()
-        }
+        if (!Plasmoid.configuration.enableSound) return
+        // Première édition effective avec son : activer juste avant play().
+        // Loader synchrone : item disponible immédiatement après active=true.
+        if (!prayerSoundLoader.active) prayerSoundLoader.active = true
+        prayerSoundIdleTimer.restart()
+        if (prayerSoundLoader.item) prayerSoundLoader.item.play()
     }
 
     // === UI state ===
@@ -128,6 +141,14 @@ PlasmoidItem {
             }
             if (backend.mosqueName && backend.dailyPrayerTimes.length === 6) {
                 backend.pFetcher.fetchNextPrayer()
+            }
+        }
+        function onEnableSoundChanged() {
+            // F-22 : son coupé → détruire le loader (pipeline libéré),
+            // idle désarmé. Réactivé paresseusement au prochain play().
+            if (!Plasmoid.configuration.enableSound) {
+                prayerSoundIdleTimer.stop()
+                prayerSoundLoader.active = false
             }
         }
     }

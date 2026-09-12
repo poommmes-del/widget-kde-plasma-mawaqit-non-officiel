@@ -378,6 +378,29 @@ check("isSafeRemoteImageUrl allowlist mawaqit.net", () => {
     assert.equal(isSafeRemoteImageUrl(null), false)
 })
 
+check("isSafeRemoteImageUrl F-19 refuse credentials, port, @ (query/fragment), >2048", () => {
+    // Valides inchangées (dont query simple et ':' dans le chemin, pas un port).
+    assert.equal(isSafeRemoteImageUrl("https://mawaqit.net/images/foo.png?size=large"), true)
+    assert.equal(isSafeRemoteImageUrl("https://mawaqit.net/img/a:b.png"), true)
+    assert.equal(isSafeRemoteImageUrl("https://WWW.MAWAQIT.NET/a.png"), true)
+    // Credentials user:pass@host et user@host refusés.
+    assert.equal(isSafeRemoteImageUrl("https://user:pass@mawaqit.net/img.png"), false)
+    assert.equal(isSafeRemoteImageUrl("https://user@mawaqit.net/img.png"), false)
+    // Port explicite refusé (apex et sous-domaine).
+    assert.equal(isSafeRemoteImageUrl("https://mawaqit.net:8443/img.png"), false)
+    assert.equal(isSafeRemoteImageUrl("https://images.mawaqit.net:443/img.png"), false)
+    // '@' injecté en query/fragment refusé.
+    assert.equal(isSafeRemoteImageUrl("https://mawaqit.net/img.png?x=a@b"), false)
+    assert.equal(isSafeRemoteImageUrl("https://mawaqit.net/img.png#frag@x"), false)
+    // Plafond longueur déjà présent (> 2048).
+    const base = "https://mawaqit.net/"
+    assert.equal(isSafeRemoteImageUrl(base + "a".repeat(2048 - base.length)), true)
+    assert.equal(isSafeRemoteImageUrl(base + "a".repeat(2048 - base.length + 1)), false)
+    // Second label hostile et schéma non-https toujours refusés.
+    assert.equal(isSafeRemoteImageUrl("https://mawaqit.net.evil.com/a.png"), false)
+    assert.equal(isSafeRemoteImageUrl("http://mawaqit.net/a.png"), false)
+})
+
 check("extractConfData from <script>", () => {
     const html = '<script>const confData = {"name":"Mosque","times":["04:00","05:30","12:30","15:45","18:20","19:50"],"jumua":"13:10","announcements":[{"id":1,"title":"Test 1","content":"Hello","isMobile":true,"isDesktop":true},{"id":2,"title":"Test 2","isMobile":true,"isDesktop":false}]}</script>'
     const conf = extractConfData(html)

@@ -36,4 +36,25 @@ TestCase {
         compare(Logic.isValidMawaqitUrl("http://mawaqit.net/fr/slug"), false)
         compare(Logic.isValidMawaqitUrl("https://mawaqit.net.evil.com/fr/slug"), false)
     }
+
+    // F-19 — durcissement isSafeRemoteImageUrl, vérifié sous le moteur QML :
+    // credentials (@), port explicite, @ en query/fragment, longueur > 2048.
+    function test_safe_remote_image_url_hardened() {
+        verify(Logic.isSafeRemoteImageUrl("https://mawaqit.net/images/foo.png"))
+        verify(Logic.isSafeRemoteImageUrl("https://images.mawaqit.net/foo.png"))
+        verify(Logic.isSafeRemoteImageUrl("https://mawaqit.net/img/foo.png?size=large"))
+        verify(Logic.isSafeRemoteImageUrl("https://mawaqit.net/img/a:b.png"))
+        compare(Logic.isSafeRemoteImageUrl("https://user:pass@mawaqit.net/img.png"), false)
+        compare(Logic.isSafeRemoteImageUrl("https://user@mawaqit.net/img.png"), false)
+        compare(Logic.isSafeRemoteImageUrl("https://mawaqit.net:8443/img.png"), false)
+        compare(Logic.isSafeRemoteImageUrl("https://images.mawaqit.net:443/img.png"), false)
+        compare(Logic.isSafeRemoteImageUrl("https://mawaqit.net/img.png?x=a@b"), false)
+        compare(Logic.isSafeRemoteImageUrl("https://mawaqit.net/img.png#frag@x"), false)
+        const base = "https://mawaqit.net/"
+        let ok = base
+        while (ok.length < 2048) ok += "a"
+        verify(Logic.isSafeRemoteImageUrl(ok))
+        compare(Logic.isSafeRemoteImageUrl(ok + "a"), false)
+        compare(Logic.isSafeRemoteImageUrl("https://mawaqit.net.evil.com/a.png"), false)
+    }
 }

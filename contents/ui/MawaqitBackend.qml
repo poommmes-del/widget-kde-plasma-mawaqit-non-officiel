@@ -3,7 +3,7 @@
 //
 // Children:
 //   - CacheStore { id: pCache }      — debounced cache I/O
-//   - PrayerFetcher { id: pFetcher; state: backend } — XHR + fetch funcs
+//   - PrayerFetcher { id: pFetcher; backend: backend } — XHR + fetch funcs
 //
 // Cross-component access: pCache is exposed via `property alias pCache: pCache`
 // (children QML ids are NOT auto-properties of the parent).
@@ -163,7 +163,7 @@ Item {
     // === Fetcher (XHR + 5 timers + 9 fetch funcs) ===
     PrayerFetcher {
         id: pFetcher
-        state: backend
+        backend: backend
     }
 
     // === XHR + retry aliases (consumed by main.qml) ===

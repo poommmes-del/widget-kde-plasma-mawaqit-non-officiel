@@ -1,5 +1,5 @@
 // PrayerFetcher.qml — XHR + fetch funcs, owner of PrayerFetcher's
-// networking + retry state. Requires `state` property pointing to the
+// networking + retry logic. Requires `backend` property pointing to the
 // MawaqitBackend instance.
 
 import QtQuick
@@ -10,8 +10,8 @@ import "../code/net.js" as Net
 Item {
     id: fetcher
 
-    // Reference to backend (state owner)
-    property var state: null
+    // Reference to backend (état global : statut, cache, horaires)
+    property var backend: null
 
     // Transport injectable (F-13 testabilité, même pattern que
     // MosqueSearchPane) — défaut Net.httpGetAsync, faux XHR en tests.
@@ -39,19 +39,19 @@ Item {
     // Reusable retry helper
     RetryHelper {
         id: retryHelper
-        maxRetries: state ? state.maxRetryCount : 3
+        maxRetries: backend ? backend.maxRetryCount : 3
         maxDelayMs: 30000
         baseDelayMs: 1000
         onRetryScheduled: function(delayMs) {
             retryTimer.interval = delayMs
             retryTimer.start()
-            if (state) state.statusText = i18n("Nouvel essai dans %1s", Math.round(delayMs / 1000))
+            if (backend) backend.statusText = i18n("Nouvel essai dans %1s", Math.round(delayMs / 1000))
         }
         onRetryExhausted: {
-            if (state && state.hasUsablePrayerData()) {
-                state.statusText = i18n("Hors ligne: affichage des dernières données")
-            } else if (state) {
-                state.statusText = i18n("Hors ligne: aucune donnée disponible")
+            if (backend && backend.hasUsablePrayerData()) {
+                backend.statusText = i18n("Hors ligne: affichage des dernières données")
+            } else if (backend) {
+                backend.statusText = i18n("Hors ligne: aucune donnée disponible")
             }
         }
     }
@@ -82,15 +82,15 @@ Item {
         id: weatherTimeoutTimer
         intervalMs: fetcher.weatherTimeoutMs
         onTimeout: function(fetchId) {
-            if (!state || fetchId !== fetcher.weatherFetchId) return
-            state.statusText = i18n("Météo : timeout réseau")
+            if (!backend || fetchId !== fetcher.weatherFetchId) return
+            backend.statusText = i18n("Météo : timeout réseau")
         }
     }
     TimeoutTimer {
         id: announcementsTimeoutTimer
         intervalMs: fetcher.announcementsTimeoutMs
         onTimeout: function(fetchId) {
-            if (!state || fetchId !== fetcher.announcementsFetchId) return
+            if (!backend || fetchId !== fetcher.announcementsFetchId) return
             fetcher.announcementsRequestInFlight = false
         }
     }
@@ -110,10 +110,10 @@ Item {
         lastRefreshClickMs = Date.now()
     }
     function clearAnnouncementsCache() {
-        if (state && state.pCache) {
+        if (backend && backend.pCache) {
             // F-04 : l'identité (slug + version) voyage avec le payload —
             // purge des 4 clés, pas seulement data + ts.
-            state.pCache.clear(["cachedAnnouncements", "cachedAnnouncementsTs",
+            backend.pCache.clear(["cachedAnnouncements", "cachedAnnouncementsTs",
                                 "cachedAnnouncementsSlug", "cachedAnnouncementsVersion"])
         }
         announcementsLastFetchTsSec = 0
@@ -191,49 +191,49 @@ Item {
     // au démarrage du fetch, un seul document HTML par refresh (réutilisé
     // quand fallback et annonces partagent la même URL).
     function fetchNextPrayer() {
-        if (!state) return
-        const rawUrl = (state.settings.targetUrl || "").trim()
+        if (!backend) return
+        const rawUrl = (backend.settings.targetUrl || "").trim()
         if (!rawUrl) {
             // Pas de mosquée configurée : message orienté action, pas technique.
             abortActiveRequests()
-            state.isLoading = false
-            state.statusText = i18n("Choisis une mosquée pour commencer")
-            state.rawConfTimes = []
-            state.rawConfShuruq = ""
-            state.dailyPrayerTimes = []
-            state.nextPrayerName = ""
-            state.nextPrayerTime = ""
-            state.countdownText = ""
+            backend.isLoading = false
+            backend.statusText = i18n("Choisis une mosquée pour commencer")
+            backend.rawConfTimes = []
+            backend.rawConfShuruq = ""
+            backend.dailyPrayerTimes = []
+            backend.nextPrayerName = ""
+            backend.nextPrayerTime = ""
+            backend.countdownText = ""
             // F-21 : cible vide → lifecycle inactif, jamais de timers.
-            if (state.stopLifecycle) state.stopLifecycle()
+            if (backend.stopLifecycle) backend.stopLifecycle()
             return
         }
-        if (!state.hasValidTargetUrl()) {
+        if (!backend.hasValidTargetUrl()) {
             abortActiveRequests()
-            state.isLoading = false
-            state.statusText = i18n("URL invalide (https://mawaqit.net/<lang>/<mosquee>)")
-            state.rawConfTimes = []
-            state.rawConfShuruq = ""
-            state.dailyPrayerTimes = []
-            state.nextPrayerName = ""
-            state.nextPrayerTime = ""
-            state.countdownText = ""
-            if (state.stopLifecycle) state.stopLifecycle()
+            backend.isLoading = false
+            backend.statusText = i18n("URL invalide (https://mawaqit.net/<lang>/<mosquee>)")
+            backend.rawConfTimes = []
+            backend.rawConfShuruq = ""
+            backend.dailyPrayerTimes = []
+            backend.nextPrayerName = ""
+            backend.nextPrayerTime = ""
+            backend.countdownText = ""
+            if (backend.stopLifecycle) backend.stopLifecycle()
             return
         }
         const fetchId = ++activeFetchId
         retryTimer.stop()
         abortPrayerRequests()
-        const slug = state.currentSlug()
+        const slug = backend.currentSlug()
         if (!slug) {
             abortPrayerRequests()
-            state.statusText = i18n("URL invalide: slug introuvable")
-            state.isLoading = false
-            if (state.stopLifecycle) state.stopLifecycle()
+            backend.statusText = i18n("URL invalide: slug introuvable")
+            backend.isLoading = false
+            if (backend.stopLifecycle) backend.stopLifecycle()
             return
         }
-        state.isLoading = true
-        state.statusText = i18n("Chargement…")
+        backend.isLoading = true
+        backend.statusText = i18n("Chargement…")
         retryHelper.reset()
 
         const url = Logic.buildSearchApiUrl(slug)
@@ -244,7 +244,7 @@ Item {
                 handleApiResponse(fetchId, text, slug, handle)
             },
             function(err) {
-                if (state._destroyed) return
+                if (backend._destroyed) return
                 if (fetchId !== activeFetchId) return
                 apiTimeoutTimer.stop()
                 // F-18 : le terminal erreur libère la réf ssi elle est la courante.
@@ -276,14 +276,14 @@ Item {
     // refaire un fetch ou un fallback HTML ne changera rien. Coupe le
     // fallback HTML ET le budget de retry, affiche le motif.
     function handleNonRetryableFailure(fetchId, status) {
-        if (!state) return
+        if (!backend) return
         if (fetchId !== activeFetchId) return
         apiTimeoutTimer.stop()
         htmlFallbackTimeoutTimer.stop()
         retryTimer.stop()
         retryHelper.reset()
-        state.isLoading = false
-        state.statusText = i18n("Mosquée introuvable ou accès refusé (HTTP %1)", status)
+        backend.isLoading = false
+        backend.statusText = i18n("Mosquée introuvable ou accès refusé (HTTP %1)", status)
     }
 
     // Settlement succès API (F-09) : validation stricte du DTO AVANT toute
@@ -292,7 +292,7 @@ Item {
     // F-13 : succès conf → annonces APRÈS (jamais avant) + lifecycle.
     // F-18 : vide activeXhr ssi handle courant, puis vide les locals.
     function handleApiResponse(fetchId, responseText, slug, handle) {
-        if (!state || state._destroyed) return
+        if (!backend || backend._destroyed) return
         if (fetchId !== activeFetchId) return
         apiTimeoutTimer.stop()
         clearActiveXhrIfCurrent(handle)
@@ -305,11 +305,11 @@ Item {
         // (raw est const — on laisse le GC via fin de scope ; responseText
         // déjà vidé ci-dessus.)
         if (conf) {
-            state.isLoading = false
-            state.applyConfData(conf)
+            backend.isLoading = false
+            backend.applyConfData(conf)
             persistPrayerCache(conf, slug)
-            state.statusText = i18n("À jour")
-            if (state.startLifecycle) state.startLifecycle()
+            backend.statusText = i18n("À jour")
+            if (backend.startLifecycle) backend.startLifecycle()
             fetchAnnouncements()
         } else {
             handleApiFetchFailure(fetchId, i18n("Erreur de format API"))
@@ -317,24 +317,24 @@ Item {
     }
 
     function handleApiFetchFailure(fetchId, reason) {
-        if (!state) return
-        if (state.settings.enableHtmlFallback) {
+        if (!backend) return
+        if (backend.settings.enableHtmlFallback) {
             fetchFromHtmlFallback(fetchId, reason)
             return
         }
         apiTimeoutTimer.stop()
         htmlFallbackTimeoutTimer.stop()
-        state.isLoading = false
-        state.statusText = reason
+        backend.isLoading = false
+        backend.statusText = reason
         scheduleRetry()
     }
 
     function handleFinalFetchFailure(reason) {
-        if (!state) return
+        if (!backend) return
         apiTimeoutTimer.stop()
         htmlFallbackTimeoutTimer.stop()
-        state.isLoading = false
-        state.statusText = reason
+        backend.isLoading = false
+        backend.statusText = reason
         scheduleRetry()
     }
 
@@ -350,30 +350,30 @@ Item {
     // fallback → annonces (jamais en parallèle).
     // F-18 : vide activeXhr ssi handle courant, puis vide les locals.
     function handleFallbackResponse(fetchId, responseText, fallbackUrl, handle) {
-        if (!state || state._destroyed) return
+        if (!backend || backend._destroyed) return
         if (fetchId !== activeFetchId) return
         htmlFallbackTimeoutTimer.stop()
         clearActiveXhrIfCurrent(handle)
-        state.isLoading = false
+        backend.isLoading = false
         const raw = Logic.extractConfData(responseText)
-        const conf = raw ? Logic.normalizeConfPayload(raw, state.currentSlug()) : null
+        const conf = raw ? Logic.normalizeConfPayload(raw, backend.currentSlug()) : null
         if (conf) {
-            state.applyConfData(conf)
-            persistPrayerCache(conf, state.currentSlug())
-            state.statusText = i18n("À jour")
-            if (state.startLifecycle) state.startLifecycle()
+            backend.applyConfData(conf)
+            persistPrayerCache(conf, backend.currentSlug())
+            backend.statusText = i18n("À jour")
+            if (backend.startLifecycle) backend.startLifecycle()
             // F-13 : réutilisation du document déjà téléchargé quand les URLs
             // coïncident (cible mobile) — sinon fetch séquentiel.
-            const annUrl = state.mobilePageUrl()
-            const fbUrl = fallbackUrl || state.currentUrl()
+            const annUrl = backend.mobilePageUrl()
+            const fbUrl = fallbackUrl || backend.currentUrl()
             if (fbUrl && annUrl && fbUrl === annUrl) {
-                const slug = state.currentSlug()
+                const slug = backend.currentSlug()
                 announcementsLastFetchTsSec = Math.floor(Date.now() / 1000)
                 announcementsLastFetchSlug = slug
                 announcementsRequestInFlight = false
                 const items = Logic.extractAnnouncementsFromHtml(responseText)
                 responseText = null
-                state.updateAnnouncements(items)
+                backend.updateAnnouncements(items)
             } else {
                 responseText = null
                 fetchAnnouncements()
@@ -381,14 +381,14 @@ Item {
             return
         }
         responseText = null
-        state.statusText = i18n("Erreur de format (fallback)")
+        backend.statusText = i18n("Erreur de format (fallback)")
         scheduleRetry()
     }
 
     function fetchFromHtmlFallback(fetchId, reason) {
-        if (!state) return
-        if (state._dbg) state._dbg("API failed, using HTML fallback: " + reason)
-        const fallbackUrl = state.currentUrl()
+        if (!backend) return
+        if (backend._dbg) backend._dbg("API failed, using HTML fallback: " + reason)
+        const fallbackUrl = backend.currentUrl()
         const handle = httpGet(fallbackUrl,
             function(result) {
                 const text = result ? result.responseText : ""
@@ -396,7 +396,7 @@ Item {
                 handleFallbackResponse(fetchId, text, fallbackUrl, handle)
             },
             function(err) {
-                if (state._destroyed) return
+                if (backend._destroyed) return
                 if (fetchId !== activeFetchId) return
                 htmlFallbackTimeoutTimer.stop()
                 clearActiveXhrIfCurrent(handle)
@@ -415,8 +415,8 @@ Item {
                     handleNonRetryableFailure(fetchId, httpStatus)
                     return
                 }
-                state.isLoading = false
-                state.statusText = i18n("Erreur réseau (fallback)")
+                backend.isLoading = false
+                backend.statusText = i18n("Erreur réseau (fallback)")
                 scheduleRetry()
             },
             { maxResponseBytes: fetcher.htmlMaxBytes }
@@ -427,32 +427,32 @@ Item {
     }
 
     function scheduleRetry() {
-        if (!state) return
+        if (!backend) return
         retryHelper.schedule()
     }
 
     function persistPrayerCache(conf, slug) {
-        if (!state || !state.pCache) return
+        if (!backend || !backend.pCache) return
         const capped = Logic.capConfDataForCache(conf)
         if (capped === null) {
             // Pathological payload (trop gros, non-sérialisable, ou input
             // invalide) — drop silencieusement, ne rien écrire pour ne pas
             // écraser un cache valide avec une string vide.
-            if (state._dbg) state._dbg("Prayer cache rejected (invalid or too large)")
+            if (backend._dbg) backend._dbg("Prayer cache rejected (invalid or too large)")
             return
         }
-        state.pCache.setProperty("cachedConfData", capped)
-        state.pCache.setProperty("cachedConfDataTs", Math.floor(Date.now() / 1000))
-        state.pCache.setProperty("cachedConfDataVersion", state.cacheSchemaVersion)
-        state.pCache.setProperty("cachedConfSlug", slug || (conf.slug || ""))
+        backend.pCache.setProperty("cachedConfData", capped)
+        backend.pCache.setProperty("cachedConfDataTs", Math.floor(Date.now() / 1000))
+        backend.pCache.setProperty("cachedConfDataVersion", backend.cacheSchemaVersion)
+        backend.pCache.setProperty("cachedConfSlug", slug || (conf.slug || ""))
     }
 
     // === Fetch: announcements ===
     function fetchAnnouncements() {
-        if (!state) return
-        const url = state.mobilePageUrl()
+        if (!backend) return
+        const url = backend.mobilePageUrl()
         if (!url) return
-        const slug = state.currentSlug()
+        const slug = backend.currentSlug()
         if (!slug) return
         const nowSec = Math.floor(Date.now() / 1000)
         const ageMs = Math.max(0, (nowSec - announcementsLastFetchTsSec) * 1000)
@@ -463,7 +463,7 @@ Item {
         const fetchId = ++announcementsFetchId
         const handle = httpGet(url,
             function(result) {
-                if (state._destroyed) return
+                if (backend._destroyed) return
                 if (fetchId !== announcementsFetchId) return
                 announcementsTimeoutTimer.stop()
                 // F-18 : vide ssi handle courant, puis vide le local.
@@ -474,10 +474,10 @@ Item {
                 const text = result ? result.responseText : ""
                 result = null
                 const items = Logic.extractAnnouncementsFromHtml(text)
-                state.updateAnnouncements(items)
+                backend.updateAnnouncements(items)
             },
             function(err) {
-                if (state._destroyed) return
+                if (backend._destroyed) return
                 if (fetchId !== announcementsFetchId) return
                 announcementsTimeoutTimer.stop()
                 clearAnnouncementsXhrIfCurrent(handle)
@@ -492,18 +492,18 @@ Item {
 
     // === Fetch: weather ===
     function fetchWeather(mosqueUuid) {
-        if (!state) return
+        if (!backend) return
         const fetchId = ++weatherFetchId
         const uuid = (mosqueUuid || "").trim()
-        if (state.settings && !state.settings.enableWeather) {
+        if (backend.settings && !backend.settings.enableWeather) {
             abortWeatherRequest()
-            state.clearWeatherState()
+            backend.clearWeatherState()
             return
         }
         // Try cache first (keyed by UUID)
-        if (state.pCache) {
-            const cached = Logic.tryReadWeatherCache(state.settings, uuid,
-                state.weatherCacheSchemaVersion, state.weatherCacheTtlMs)
+        if (backend.pCache) {
+            const cached = Logic.tryReadWeatherCache(backend.settings, uuid,
+                backend.weatherCacheSchemaVersion, backend.weatherCacheTtlMs)
             if (cached && cached.fresh && cached.data) {
                 applyWeatherPayload(cached.data)
                 return
@@ -511,13 +511,13 @@ Item {
         }
         if (!uuid) {
             // No UUID (city-only fallback path or stripped) → clear UI
-            state.clearWeatherState()
+            backend.clearWeatherState()
             return
         }
         const url = Logic.buildWeatherApiUrl(uuid)
         const handle = httpGet(url,
             function(result) {
-                if (state._destroyed) return
+                if (backend._destroyed) return
                 if (fetchId !== weatherFetchId) return
                 weatherTimeoutTimer.stop()
                 clearWeatherXhrIfCurrent(handle)
@@ -529,29 +529,29 @@ Item {
                     if (current) {
                         applyWeatherPayload(current)
                         const sanitized = Logic.sanitizeWeatherForCache(current)
-                        if (sanitized && state.pCache) {
-                            state.pCache.setProperty("cachedWeatherData", JSON.stringify(sanitized))
-                            state.pCache.setProperty("cachedWeatherDataTs", Math.floor(Date.now() / 1000))
-                            state.pCache.setProperty("cachedWeatherDataVersion", state.weatherCacheSchemaVersion)
+                        if (sanitized && backend.pCache) {
+                            backend.pCache.setProperty("cachedWeatherData", JSON.stringify(sanitized))
+                            backend.pCache.setProperty("cachedWeatherDataTs", Math.floor(Date.now() / 1000))
+                            backend.pCache.setProperty("cachedWeatherDataVersion", backend.weatherCacheSchemaVersion)
                             // Canonical key. Legacy cachedWeatherCity kept in
                             // sync for one release so existing readers still
                             // see a non-empty key after migration.
-                            state.pCache.setProperty("cachedWeatherUuid", uuid)
-                            state.pCache.setProperty("cachedWeatherCity", uuid)
+                            backend.pCache.setProperty("cachedWeatherUuid", uuid)
+                            backend.pCache.setProperty("cachedWeatherCity", uuid)
                             // Startup recovery key (used by Component.onCompleted
                             // to fetch weather when API/HTML both fail). F-03 :
                             // persisté AVEC son slug — la restauration refuse
                             // un UUID dont le slug ne serait pas la cible.
-                            state.pCache.setProperty("cachedMosqueUuid", uuid)
-                            state.pCache.setProperty("cachedMosqueSlug", state.currentSlug())
+                            backend.pCache.setProperty("cachedMosqueUuid", uuid)
+                            backend.pCache.setProperty("cachedMosqueSlug", backend.currentSlug())
                         }
                     }
                 } catch (e) {
-                    if (state._dbg) state._dbg("Weather parse error: " + e)
+                    if (backend._dbg) backend._dbg("Weather parse error: " + e)
                 }
             },
             function(err) {
-                if (state._destroyed) return
+                if (backend._destroyed) return
                 if (fetchId !== weatherFetchId) return
                 weatherTimeoutTimer.stop()
                 clearWeatherXhrIfCurrent(handle)
@@ -564,13 +564,13 @@ Item {
     }
 
     function applyWeatherPayload(current) {
-        if (!current || !state) return
-        state.temperature = (current.temp_C || "") + "°C"
+        if (!current || !backend) return
+        backend.temperature = (current.temp_C || "") + "°C"
         const desc = (((current.weatherDesc || [])[0]) || {}).value || ""
         // Prefer explicit mawaqit icon when present, fall back to desc matcher
-        state.weatherIconName = current.icon
+        backend.weatherIconName = current.icon
             ? Logic.mapMawaqitWeatherIcon(current.icon)
             : Logic.mapWeatherDescToIcon(desc)
-        state.weatherFeeling = desc
+        backend.weatherFeeling = desc
     }
 }

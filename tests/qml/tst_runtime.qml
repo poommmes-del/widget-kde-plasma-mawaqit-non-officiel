@@ -260,7 +260,7 @@ TestCase {
         const st = Qt.createQmlObject(
             "import QtQuick; QtObject { property bool isLoading: true; property string statusText: '' }",
             this, "fakeFetcherState")
-        const f = comp.createObject(this, { state: st })
+        const f = comp.createObject(this, { backend: st })
         created.push(f)
         return { f: f, st: st }
     }

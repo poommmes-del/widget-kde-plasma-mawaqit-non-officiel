@@ -585,8 +585,26 @@ function isSafeRemoteImageUrl(raw) {
     if (!value) return false
     if (value.length > MAX_ANNOUNCEMENT_IMAGE_LENGTH) return false
     if (/^(?:javascript|data|file):/i.test(value)) return false
-    // Allowlist mawaqit.net (et ses sous-domaines images./assets./cdn.)
-    return /^https:\/\/(?:[\w-]+\.)?mawaqit\.net\//i.test(value)
+    // F-19 : pas de credentials — un '@' n'a rien à faire dans une URL
+    // d'image (user:pass@host, user@host, ou '@' injecté en query/fragment).
+    if (value.indexOf("@") !== -1) return false
+    // Autorité isolée AVANT tout contrôle d'host : un port explicite
+    // (':' après le host) est refusé. Un ':' dans le chemin/query reste
+    // accepté (ce n'est pas un port).
+    const m = /^https:\/\/([^\/?#]*)([\/?#]|$)/i.exec(value)
+    if (!m) return false
+    const authority = m[1]
+    if (!authority || authority.indexOf(":") !== -1) return false
+    // Allowlist mawaqit.net (et ses sous-domaines images./assets./cdn.).
+    if (!/^(?:[\w-]+\.)?mawaqit\.net$/i.test(authority)) return false
+    // Un chemin est exigé (l'host seul n'est pas une image).
+    if (m[2] !== "/") return false
+    return true
+    // Risque résiduel ACCEPTÉ (non bloquant) : Qt suit les redirections HTTP
+    // (301/302) du serveur mawaqit.net — une image allowlistée pourrait être
+    // redirigée vers un host tiers au chargement par QML Image. Le contenu
+    // reste affiché en lecture seule (Text.PlainText côté textes, pas de JS
+    // distant exécuté), sourceSize borné côté vues.
 }
 
 // Order matters: more specific patterns first.
