@@ -23,7 +23,7 @@ Kirigami.FormLayout {
     // même l'Apply (le fetcher affiche « URL invalide » en secours).
     TextField {
         id: urlField
-        Kirigami.FormData.label: i18n("URL de la mosquée:")
+        Kirigami.FormData.label: i18n("URL de la mosquée:") // qmllint disable unqualified
         placeholderText: "https://mawaqit.net/fr/mosqueederueil"
         Layout.fillWidth: true
     }
@@ -37,7 +37,7 @@ Kirigami.FormLayout {
 
     TextField {
         id: localeField
-        Kirigami.FormData.label: i18n("Langue URL:")
+        Kirigami.FormData.label: i18n("Langue URL:") // qmllint disable unqualified
         placeholderText: "fr"
         Layout.fillWidth: true
         validator: RegularExpressionValidator {
@@ -47,31 +47,31 @@ Kirigami.FormLayout {
 
     CheckBox {
         id: htmlFallbackCheck
-        Kirigami.FormData.label: i18n("Secours HTML:")
-        text: i18n("Activer le fallback HTML si l'API échoue")
+        Kirigami.FormData.label: i18n("Secours HTML:") // qmllint disable unqualified
+        text: i18n("Activer le fallback HTML si l'API échoue") // qmllint disable unqualified
     }
 
     CheckBox {
         id: weatherCheck
-        Kirigami.FormData.label: i18n("Météo:")
-        text: i18n("Activer la météo")
+        Kirigami.FormData.label: i18n("Météo:") // qmllint disable unqualified
+        text: i18n("Activer la météo") // qmllint disable unqualified
     }
 
     CheckBox {
         id: notifCheck
-        Kirigami.FormData.label: i18n("Notification:")
-        text: i18n("Afficher une notification au début de chaque prière")
+        Kirigami.FormData.label: i18n("Notification:") // qmllint disable unqualified
+        text: i18n("Afficher une notification au début de chaque prière") // qmllint disable unqualified
     }
 
     CheckBox {
         id: soundCheck
-        Kirigami.FormData.label: i18n("Son:")
-        text: i18n("Jouer un bip au début de chaque prière")
+        Kirigami.FormData.label: i18n("Son:") // qmllint disable unqualified
+        text: i18n("Jouer un bip au début de chaque prière") // qmllint disable unqualified
     }
 
     CheckBox {
         id: geoCheck
-        Kirigami.FormData.label: i18n("Géolocalisation:")
-        text: i18n("Autoriser la géoloc IP pour la recherche de mosquée")
+        Kirigami.FormData.label: i18n("Géolocalisation:") // qmllint disable unqualified
+        text: i18n("Autoriser la géoloc IP pour la recherche de mosquée") // qmllint disable unqualified
     }
 }

@@ -2,10 +2,14 @@
 // View-only: no state of its own, all data read via rootNode.
 
 import QtQuick
-import QtQuick.Controls
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
 import org.kde.plasma.components as PlasmaComponents
+
+// F-24 : scope lié — les accès aux ids externes dans le delegate sont
+// résolus lexicalement (vérifié Qt 6.11) ; l'index injecté passe par une
+// propriété requise au lieu de l'implicite.
+pragma ComponentBehavior: Bound
 
 Item {
     id: prayerView
@@ -36,8 +40,8 @@ Item {
 
             PlasmaComponents.Label {
                 text: prayerView.rootNode.prayerHighlightActive
-                    ? i18n("%1 %2", prayerView.rootNode.highlightedPrayerName, prayerView.rootNode.highlightedPrayerTime)
-                    : i18n("%1 %2", prayerView.rootNode.nextPrayerName, prayerView.rootNode.nextPrayerTime)
+                    ? i18n("%1 %2", prayerView.rootNode.highlightedPrayerName, prayerView.rootNode.highlightedPrayerTime) // qmllint disable unqualified
+                    : i18n("%1 %2", prayerView.rootNode.nextPrayerName, prayerView.rootNode.nextPrayerTime) // qmllint disable unqualified
                 font.pointSize: Kirigami.Theme.defaultFont.pointSize * 1.5
                 font.bold: true
                 color: "white"
@@ -45,7 +49,7 @@ Item {
             }
             PlasmaComponents.Label {
                 visible: !prayerView.rootNode.prayerHighlightActive && prayerView.rootNode.countdownText !== ""
-                text: i18n("dans %1", prayerView.rootNode.countdownText)
+                text: i18n("dans %1", prayerView.rootNode.countdownText) // qmllint disable unqualified
                 font.pointSize: Kirigami.Theme.defaultFont.pointSize
                 opacity: 0.85
                 color: "white"
@@ -67,6 +71,8 @@ Item {
         model: prayerView.rootNode.dailyPrayerTimes.length === 6 ? 6 : 0
 
         delegate: Item {
+            id: delegateRoot
+            required property int index
             width: prayerList.width
             height: Kirigami.Units.gridUnit * 2.2
 
@@ -77,8 +83,8 @@ Item {
             Rectangle {
                 anchors.fill: parent
                 anchors.margins: 2
-                color: isActive ? Kirigami.Theme.positiveTextColor : (isNext ? Kirigami.Theme.highlightColor : "transparent")
-                opacity: isActive ? 0.3 : (isNext ? 0.2 : 0)
+                color: delegateRoot.isActive ? Kirigami.Theme.positiveTextColor : (delegateRoot.isNext ? Kirigami.Theme.highlightColor : "transparent")
+                opacity: delegateRoot.isActive ? 0.3 : (delegateRoot.isNext ? 0.2 : 0)
                 radius: Kirigami.Units.smallSpacing
                 Behavior on opacity { NumberAnimation { duration: Kirigami.Units.longDuration } }
             }
@@ -89,24 +95,24 @@ Item {
                 anchors.rightMargin: Kirigami.Units.largeSpacing
 
                 Kirigami.Icon {
-                    source: prayerView.rootNode.prayerIcons[index]
+                    source: prayerView.rootNode.prayerIcons[delegateRoot.index]
                     Layout.preferredWidth: Kirigami.Units.iconSizes.smallMedium
                     Layout.preferredHeight: Kirigami.Units.iconSizes.smallMedium
-                    color: isNext || isActive ? Kirigami.Theme.highlightColor : Kirigami.Theme.textColor
+                    color: delegateRoot.isNext || delegateRoot.isActive ? Kirigami.Theme.highlightColor : Kirigami.Theme.textColor
                 }
 
                 PlasmaComponents.Label {
-                    text: itemPrayerLabel
+                    text: delegateRoot.itemPrayerLabel
                     Layout.fillWidth: true
-                    font.bold: isNext || isActive
-                    color: isActive ? Kirigami.Theme.positiveTextColor : (isNext ? Kirigami.Theme.highlightColor : Kirigami.Theme.textColor)
+                    font.bold: delegateRoot.isNext || delegateRoot.isActive
+                    color: delegateRoot.isActive ? Kirigami.Theme.positiveTextColor : (delegateRoot.isNext ? Kirigami.Theme.highlightColor : Kirigami.Theme.textColor)
                 }
 
                 PlasmaComponents.Label {
-                    text: prayerView.rootNode.dailyPrayerTimes[index]
-                    font.bold: isNext || isActive
+                    text: prayerView.rootNode.dailyPrayerTimes[delegateRoot.index]
+                    font.bold: delegateRoot.isNext || delegateRoot.isActive
                     font.pointSize: Kirigami.Theme.defaultFont.pointSize * 1.2
-                    color: isActive ? Kirigami.Theme.positiveTextColor : (isNext ? Kirigami.Theme.highlightColor : Kirigami.Theme.textColor)
+                    color: delegateRoot.isActive ? Kirigami.Theme.positiveTextColor : (delegateRoot.isNext ? Kirigami.Theme.highlightColor : Kirigami.Theme.textColor)
                 }
             }
         }

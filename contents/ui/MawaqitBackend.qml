@@ -9,8 +9,10 @@
 // (children QML ids are NOT auto-properties of the parent).
 
 import QtQuick
-import QtCore
-import org.kde.plasma.core as PlasmaCore
+// F-24 : import conservé — qmllint le signale inutilisé (aucun type
+// PlasmaCore référencé), mais le plugin fournit i18n à cette unité de
+// compilation dans le smoke QML (sans lui : "i18n is not defined").
+import org.kde.plasma.core as PlasmaCore // qmllint disable unused-imports
 import org.kde.plasma.plasmoid
 import "logic.js" as Logic
 
@@ -56,7 +58,7 @@ Item {
     }
 
     // === Public state (consumed by main.qml / views) ===
-    property string statusText: i18n("Chargement…")
+    property string statusText: i18n("Chargement…") // qmllint disable unqualified
     property bool isLoading: false
     // NOTE: mosqueName, dailyPrayerJumua, dailyPrayerJumua2, mosqueUuid
     // are NOT `readonly` despite being "write-once per fetch" — they are
@@ -105,12 +107,12 @@ Item {
 
     // Pre-computed prayer labels (avoids array alloc on every view bind)
     readonly property var _defaultPrayerLabels: [
-        i18n("Fajr"), i18n("Chourouk"), i18n("Dhuhr"),
-        i18n("Asr"), i18n("Maghrib"), i18n("Isha")
+        i18n("Fajr"), i18n("Chourouk"), i18n("Dhuhr"), // qmllint disable unqualified
+        i18n("Asr"), i18n("Maghrib"), i18n("Isha") // qmllint disable unqualified
     ]
     // Localized "Jumu'ah" (replaces Dhuhr on Fridays when mosque publishes
     // a Jumua time). Exposed so FullView footer can also use it.
-    readonly property string _jumuaLabel: i18n("Jumu'ah")
+    readonly property string _jumuaLabel: i18n("Jumu'ah") // qmllint disable unqualified
     // Raw conf payload (stashed so we can re-derive `dailyPrayerTimes` on
     // each refresh without re-fetching). `times[]` from the API is the
     // current day's slots; `jumua` is the (next) Friday prayer time.
@@ -414,7 +416,7 @@ Item {
         const h = Math.floor(totalMinutes / 60)
         const m = totalMinutes % 60
         const mm = m < 10 ? "0" + m : m
-        const formatted = h > 0 ? i18n("%1h %2m", h, mm) : i18n("%1m", m)
+        const formatted = h > 0 ? i18n("%1h %2m", h, mm) : i18n("%1m", m) // qmllint disable unqualified
         // Dirty check : évite de spammer toutes les bindings attachées à
         // countdownText (vues, status) avec une string identique à la tick
         // précédente (~1 Hz sous 70 s restantes = 60 binds/s en pure perte).
@@ -635,7 +637,7 @@ Item {
                     const ageMs = Math.max(0, (Math.floor(Date.now() / 1000) - tsSec) * 1000)
                     const fresh = cachedConfVersion === cacheSchemaVersion && ageMs <= cacheTtlMs
                     if (!fresh) {
-                        statusText = i18n("Données en cache (possiblement anciennes)")
+                        statusText = i18n("Données en cache (possiblement anciennes)") // qmllint disable unqualified
                     }
                 } else {
                     _dbg("Cached conf payload rejected (invalid)")

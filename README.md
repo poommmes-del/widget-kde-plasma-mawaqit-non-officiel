@@ -42,6 +42,11 @@ runtime complets + i18n `.po`.
 - Highlight box 1 min au début de chaque prière (couleur verte Kirigami
   `positiveTextColor`).
 - Notification KDE native + son court au début de chaque prière (toggles).
+  Audio paresseux (F-22) : `MediaPlayer` sous `Loader` inactif au repos
+  (aucun pipeline alloué au démarrage), activé juste avant `play()`,
+  détruit après 60 s d'inactivité ; son bundlé
+  (`contents/code/message-new-instant.oga`, pas de dépendance au thème
+  système).
 - Météo par mosquée (UUID), refresh auto à chaque fetch conf + TTL cache 45 min.
 - Annonces mosquée (HTML mobile parsé), image viewer plein écran, allowlist
   HTTPS `mawaqit.net`.
@@ -57,8 +62,11 @@ runtime complets + i18n `.po`.
 PlasmoidItem (lifecycle + config bindings)
 └── MawaqitBackend.qml ──── state owner (mosqueName, dailyPrayerTimes,
     │                       countdown, weather, announcements)
-    ├── CacheStore.qml ──── debounced KConfig writes (1500 ms debounce)
-    │                       with `getProperty`/`setProperty` API
+    ├── CacheStore.qml ──── écritures KConfig via debounced setProperty
+    │                       (1500 ms) + clear(keys) groupé sur le même chemin
+    │                       débouncé + flushImmediate() forcé, API
+    │                       `getProperty`/`setProperty`/`clear` (lectures
+    │                       pending-aware)
     ├── PrayerFetcher.qml ─ HTTP XHR + 4 TimeoutTimer guards + RetryHelper
     │   ├── TimeoutTimer.qml ─ reusable fetch-id+abort wrapper (4 instances)
     │   ├── RetryHelper.qml ─ exponential backoff state machine
@@ -77,8 +85,12 @@ PlasmoidItem (lifecycle + config bindings)
   `pFetcher.fetchX()` pour déclencher, reçoit les setters.
 - `PrayerFetcher.qml` = **network**. Annule les XHR en vol via
   `++activeFetchId/weatherFetchId/announcementsFetchId` (race-free).
-- `CacheStore.qml` = **disk**. Debounce 1.5 s, pas de re-write si valeur
-  inchangée, schema version tracking.
+- `CacheStore.qml` = **disk**. Tous les writes cache passent par lui :
+  `setProperty` et `clear(keys)` débouncés 1.5 s (pas de re-write si valeur
+  inchangée, `_pending` des autres clés préservé par `clear` ciblé),
+  `flushImmediate()` pour forcer l'écriture (purges au démarrage,
+  changement de mosquée). Lecteurs pending-aware via `getProperty`.
+  Schema version tracking (conf **2**, météo **3**, annonces **1**).
 - `logic.js` = **pure**. Aucun side effect, aucune dépendance QML. Endpoints
   réseau centralisés ici.
 - `FullView.qml` = **lazy UI**. Charge Search/Notifications seulement quand
@@ -194,7 +206,8 @@ d'émettre `prayerStarted`.
 | Clé | Type | TTL | Schema version | Rôle |
 |---|---|---|---|---|
 | `targetUrl` | String | n/a | n/a | URL mosquée active |
-| `cachedConfData` | String (JSON) | 24h | **3** | Payload conf minimal (`name`, `city`, `times`, `shuruq`, `jumua`, `jumua2`, `slug`, `mosqueUuid`) |
+| `uiLocale` | String | n/a | n/a | Langue explicite de l'URL (config panel, défaut `fr`) |
+| `cachedConfData` | String (JSON) | 24h | **2** | Payload conf minimal (`name`, `city`, `times`, `shuruq`, `jumua`, `jumua2`, `slug`, `mosqueUuid`) |
 | `cachedConfDataTs` | Int | - | - | Unix seconds du cache conf |
 | `cachedConfSlug` | String | - | - | Slug mosquée du cache |
 | `cachedConfDataVersion` | Int | - | - | Pour purge auto si schéma change |
@@ -329,7 +342,7 @@ readonly property int countdownRampUpIntervalMs: 1000      // 1s
 readonly property int wakeThresholdMs: 90*1000             // 1.5 min
 readonly property int wakeDebounceMs: 2*60*1000            // 2 min
 readonly property int weatherCacheTtlMs: 45*60*1000        // 45 min
-property int cacheSchemaVersion: 3
+property int cacheSchemaVersion: 2
 readonly property int weatherCacheSchemaVersion: 3
 ```
 
@@ -474,11 +487,12 @@ npm test      # Node suites + Qt6 qmltestrunner smoke
 | `tests/qml/tst_fullview.qml` | 4 | lazy-load FullView : panneaux recherche/annonces non instanciés au repos, créés/détruits à l'ouverture, `resetInternalPanels()` safe |
 | `tests/qml/tst_http_status.qml` | 4 | `Logic.isRetryableHttpStatus` (0/undefined retryable, 408/429 retryable, autres 4xx non-retryable) |
 | `tests/qml/tst_compact.qml` | 3 | CompactView : **centrage des 2 lignes** (centre label == centre colonne ±1 px), débordement sans elide sur grant étroit, cap largeur demandée 260 px |
+| `tests/qml/tst_delegates.qml` | 3 | Delegates F-24 : PrayerView rend les 6 slots (labels + heures via `index` requis), NotificationsPanel rend `modelData` (titre/contenu), séparateur caché sur le dernier item |
 
 Sortie réelle du runner Node : `tests 4, pass 4` (les compteurs
 d'asserts ci-dessus sont ceux que chaque fichier print lui-même).
-Sortie réelle de `qmltestrunner` : `Totals: 34 passed, 0 failed` (26
-fonctions `test_` + les cas init/cleanup de chaque fichier).
+Sortie réelle de `qmltestrunner` : `Totals: 101 passed, 0 failed` (fonctions
+`test_` + cas init/cleanup de chaque fichier).
 
 ### Commandes utiles
 
@@ -486,11 +500,13 @@ fonctions `test_` + les cas init/cleanup de chaque fichier).
 # Run un fichier
 node --test tests/logic.test.mjs
 
-# Runtime QML smoke
-QT_QPA_PLATFORM=offscreen /usr/lib/qt6/bin/qmltestrunner -input tests/qml
+# Runtime QML smoke (binaire résolu via scripts/qt-tool.sh :
+# $QML_TESTRUNNER, sinon /usr/lib/qt6/bin, sinon PATH)
+npm run test:qml
 
-# Lint QML
-/usr/lib/qt6/bin/qmllint -I /usr/include/qt6/QtQuick contents/ui/*.qml
+# Lint QML (zéro warning pertinent ; suppressions `// qmllint disable`
+# réservées à i18n et aux imports qui initialisent i18n — voir rapport Task 9)
+npm run lint:qml
 
 # CodeGraph
 codegraph sync    # sync changes to .codegraph/codegraph.db
@@ -537,10 +553,10 @@ pourquoi le pattern a été enfreint (souvent c'est un vrai bug).
 ## Commandes dev
 
 ```sh
-# Lint
-/usr/lib/qt6/bin/qmllint -I /usr/include/qt6/QtQuick contents/ui/*.qml
+# Lint (résolution binaire : voir scripts/qt-tool.sh)
+npm run lint:qml
 
-# Tests Node + runtime QML smoke
+# Tests Node + runtime QML smoke (Node >= 20, testé avec Node 24)
 npm test
 node --test tests/logic.test.mjs    # un fichier
 
@@ -568,8 +584,11 @@ cp -r . /tmp/opencode/mawaqit-native-backup-$(date +%Y%m%d-%H%M%S)/
 # Option A : kpackagetool6 (enregistre dans la base plasma, Plasma 6)
 kpackagetool6 --type Plasma/Applet --install .
 
-# Option B : copie directe (plus simple, même résultat)
-cp -r . ~/.local/share/plasma/plasmoids/org.kde.plasma.mawaqit.native
+# Option B : archive blanche via le script de release (recommandé —
+# `cp -r .` embarquerait .git, tests/, review.md et outillages)
+./scripts/release.sh
+# puis :
+kpackagetool6 --type Plasma/Applet --install mawaqit-native-*.tar.gz
 ```
 
 ### Recharger après modif QML
@@ -695,11 +714,13 @@ quand le cache annonces est accepté. **Guard ajouté** :
    et `kf.windowsystem: Could not find any platform plugin`. Tant que
    `qmltestrunner` sort avec code 0, ce n'est pas une régression widget.
 
-6. **Pas de CI** : pas de `.github/workflows`. `npm test` doit être
-   lancé manuellement avant chaque commit.
+6. **CI** : `.github/workflows/ci.yml` (Node 20, Qt6) lance `test:node`,
+   `test:qml` (offscreen) et `lint:qml`. Les étapes Qt sont skippées
+   proprement si `qmltestrunner`/`qmllint` sont introuvables (message
+   explicite, pas d'échec silencieux).
 
 ---
 
 ## Licence
 
-MIT.
+MIT — voir `LICENSE` (ta, 2026 — auteur `metadata.json`).

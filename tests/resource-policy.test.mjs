@@ -164,4 +164,44 @@ for (const f of historicalCommentFiles) {
     assert.doesNotMatch(text, /\bP[0-9]\.[0-9]\b/, `${f} should not contain P0.x-style historical refs`)
 }
 
+// F-26 : le tableau "Cache KConfig" du README doit refléter les clés
+// RÉELLES de contents/config/main.xml. Échoue si une clé documentée dans
+// le tableau n'existe pas dans main.xml (parser simple par regex, tolérant :
+// on ne lit que la section cache et la première cellule de chaque ligne).
+const readme = read('README.md')
+const cacheSectionStart = readme.indexOf('## Cache KConfig')
+assert.ok(cacheSectionStart >= 0, 'README must document a "Cache KConfig" section')
+const nextSectionStart = readme.indexOf('\n## ', cacheSectionStart + 1)
+const cacheSection = readme.slice(cacheSectionStart,
+    nextSectionStart >= 0 ? nextSectionStart : readme.length)
+const documentedKeys = []
+for (const line of cacheSection.split('\n')) {
+    if (!line.startsWith('|')) continue
+    const firstCell = line.split('|')[1] || ''
+    for (const m of firstCell.matchAll(/`([^`]+)`/g)) documentedKeys.push(m[1])
+}
+assert.ok(documentedKeys.length > 0, 'README cache table must document at least one key')
+const xmlKeys = [...config.matchAll(/<entry name="([^"]+)"/g)].map(m => m[1])
+for (const key of documentedKeys) {
+    assert.ok(xmlKeys.includes(key),
+        `README documents cache key "${key}" missing from contents/config/main.xml`)
+}
+
+// F-26 (versions) : les versions de schéma affichées dans le tableau
+// (cellules **N**) doivent égaler les constantes du code — le README a déjà
+// dérivé une fois (conf **3** documenté pour cacheSchemaVersion = 2).
+const schemaConsts = {
+    cachedConfData: /property int cacheSchemaVersion:\s*(\d+)/,
+    cachedWeatherData: /property int weatherCacheSchemaVersion:\s*(\d+)/,
+    cachedAnnouncements: /property int announcementsCacheVersion:\s*(\d+)/,
+}
+for (const [rowKey, re] of Object.entries(schemaConsts)) {
+    const m = backend.match(re)
+    assert.ok(m, `MawaqitBackend must define ${re}`)
+    const row = cacheSection.split('\n').find(l => l.startsWith('|') && l.includes('`' + rowKey + '`'))
+    assert.ok(row, `README cache table must document "${rowKey}"`)
+    assert.ok(row.includes('**' + m[1] + '**'),
+        `README documents schema ${rowKey} != code (${m[1]}): ${row.trim()}`)
+}
+
 console.log('resource policy checks passed')

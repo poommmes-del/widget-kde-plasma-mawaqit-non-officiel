@@ -1,5 +1,4 @@
 import QtQuick
-import QtQuick.Controls
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
 import org.kde.plasma.components as PlasmaComponents
@@ -59,8 +58,8 @@ Item {
             PlasmaComponents.Label {
                 id: prayerLabel
                 text: compactRoot.rootNode.prayerHighlightActive
-                    ? i18n("%1 %2", compactRoot.rootNode.highlightedPrayerName, compactRoot.rootNode.highlightedPrayerTime)
-                    : (compactRoot.rootNode.nextPrayerName ? i18n("%1 %2", compactRoot.rootNode.nextPrayerName, compactRoot.rootNode.nextPrayerTime) : (compactRoot.rootNode.mosqueName || i18n("Mawaqit")))
+                    ? i18n("%1 %2", compactRoot.rootNode.highlightedPrayerName, compactRoot.rootNode.highlightedPrayerTime) // qmllint disable unqualified
+                    : (compactRoot.rootNode.nextPrayerName ? i18n("%1 %2", compactRoot.rootNode.nextPrayerName, compactRoot.rootNode.nextPrayerTime) : (compactRoot.rootNode.mosqueName || i18n("Mawaqit"))) // qmllint disable unqualified
                 textFormat: Text.PlainText
                 font.pixelSize: Math.max(10, Kirigami.Theme.defaultFont.pixelSize - 1)
                 font.bold: compactRoot.rootNode.prayerHighlightActive
@@ -77,7 +76,7 @@ Item {
             PlasmaComponents.Label {
                 id: countdownLabel
                 visible: !!compactRoot.rootNode.nextPrayerName && !compactRoot.rootNode.prayerHighlightActive
-                text: i18n("dans %1", compactRoot.rootNode.countdownText)
+                text: i18n("dans %1", compactRoot.rootNode.countdownText) // qmllint disable unqualified
                 textFormat: Text.PlainText
                 font.pixelSize: Math.max(8, Kirigami.Theme.defaultFont.pixelSize - 2)
                 opacity: compactRoot.rootNode.prayerHighlightActive ? 1 : 0.75
@@ -100,8 +99,8 @@ Item {
             PlasmaComponents.Label {
                 id: verticalStatusLabel
                 text: compactRoot.rootNode.prayerHighlightActive
-                    ? i18n("%1 %2", compactRoot.rootNode.highlightedPrayerName, compactRoot.rootNode.highlightedPrayerTime)
-                    : (compactRoot.rootNode.nextPrayerName ? compactRoot.rootNode.nextPrayerName : (compactRoot.rootNode.mosqueName || i18n("Mawaqit")))
+                    ? i18n("%1 %2", compactRoot.rootNode.highlightedPrayerName, compactRoot.rootNode.highlightedPrayerTime) // qmllint disable unqualified
+                    : (compactRoot.rootNode.nextPrayerName ? compactRoot.rootNode.nextPrayerName : (compactRoot.rootNode.mosqueName || i18n("Mawaqit"))) // qmllint disable unqualified
                 textFormat: Text.PlainText
                 font.pixelSize: Math.max(10, Kirigami.Theme.defaultFont.pixelSize - 1)
                 font.bold: compactRoot.rootNode.prayerHighlightActive

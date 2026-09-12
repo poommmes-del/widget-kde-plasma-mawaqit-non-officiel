@@ -3,7 +3,11 @@
 // MawaqitBackend instance.
 
 import QtQuick
-import org.kde.plasma.plasmoid
+// F-24 : import conservé — qmllint le signale inutilisé (aucun type Plasmoid
+// référencé), mais le plugin initialise i18n pour cette unité de
+// compilation (les handlers ci-dessous appellent i18n ; sans lui le smoke
+// QML échoue avec "i18n is not defined").
+import org.kde.plasma.plasmoid // qmllint disable unused-imports
 import "logic.js" as Logic
 import "../code/net.js" as Net
 
@@ -37,9 +41,11 @@ Item {
     property double lastRefreshClickMs: 0
 
     // Reusable retry helper
+    // F-24 : défaut robuste si le backend ne fournit pas maxRetryCount
+    // (faux backend des tests) — sinon "Unable to assign [undefined] to int".
     RetryHelper {
         id: retryHelper
-        maxRetries: backend ? backend.maxRetryCount : 3
+        maxRetries: backend && backend.maxRetryCount !== undefined ? backend.maxRetryCount : 3
         maxDelayMs: 30000
         baseDelayMs: 1000
         onRetryScheduled: function(delayMs) {

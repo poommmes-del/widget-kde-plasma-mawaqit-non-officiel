@@ -3,7 +3,10 @@ import QtMultimedia
 import org.kde.plasma.core as PlasmaCore
 import org.kde.plasma.plasmoid
 import org.kde.notification as KNotif
-import "logic.js" as Logic
+
+// F-24 : scope lié — compactRepresentation/fullRepresentation et les
+// Connections accèdent aux ids lexicalement (vérifié Qt 6.11).
+pragma ComponentBehavior: Bound
 
 PlasmoidItem {
     id: root
@@ -46,7 +49,7 @@ PlasmoidItem {
         id: prayerNotification
         eventId: "prayer-time"
         componentName: "plasma_workspace"
-        title: i18n("Heure de la prière")
+        title: i18n("Heure de la prière") // qmllint disable unqualified
         text: ""
         iconName: "mawaqit-native"
     }
@@ -78,7 +81,9 @@ PlasmoidItem {
         // Loader synchrone : item disponible immédiatement après active=true.
         if (!prayerSoundLoader.active) prayerSoundLoader.active = true
         prayerSoundIdleTimer.restart()
-        if (prayerSoundLoader.item) prayerSoundLoader.item.play()
+        // item est le MediaPlayer du sourceComponent ; statiquement QObject
+        // non typé côté lint (même raison que FullView panelsReset).
+        if (prayerSoundLoader.item) prayerSoundLoader.item.play() // qmllint disable missing-property
     }
 
     // === UI state ===
@@ -109,11 +114,11 @@ PlasmoidItem {
         target: backend
         function onPrayerStarted(prayerName, prayerTime) {
             if (Plasmoid.configuration.enableNotifications) {
-                prayerNotification.text = i18n("C'est l'heure de %1 (%2)", prayerName, prayerTime)
+                prayerNotification.text = i18n("C'est l'heure de %1 (%2)", prayerName, prayerTime) // qmllint disable unqualified
                 prayerNotification.sendEvent()
             }
             if (Plasmoid.configuration.enableSound) {
-                playPrayerSound()
+                root.playPrayerSound()
             }
         }
     }
@@ -175,10 +180,13 @@ PlasmoidItem {
         target: root
         function onExpandedChanged() {
             if (!root.expanded) {
-                showConfig = false
-                showAnnouncementsPanel = false
-                if (fullRepresentation && fullRepresentation.resetInternalPanels) {
-                    fullRepresentation.resetInternalPanels()
+                root.showConfig = false
+                root.showAnnouncementsPanel = false
+                // Accès volontairement dynamique : statiquement
+                // fullRepresentation est un QQmlComponent, à l'exécution
+                // l'item FullView (garde typeof + resetInternalPanels).
+                if (fullRepresentation && fullRepresentation.resetInternalPanels) { // qmllint disable unqualified
+                    fullRepresentation.resetInternalPanels() // qmllint disable unqualified
                 }
             }
         }

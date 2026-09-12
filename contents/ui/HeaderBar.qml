@@ -1,5 +1,4 @@
 import QtQuick
-import QtQuick.Controls
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
 import org.kde.plasma.components as PlasmaComponents
@@ -27,8 +26,10 @@ RowLayout {
     }
     
     Item {
-        width: notificationBtn.width
-        height: notificationBtn.height
+        // F-24 : enfant de RowLayout — pas de width/height directs
+        // (comportement indéfini), passer par Layout.
+        Layout.preferredWidth: notificationBtn.width
+        Layout.preferredHeight: notificationBtn.height
         visible: headerRoot.rootNode.announcements.length > 0
         
         PlasmaComponents.ToolButton {

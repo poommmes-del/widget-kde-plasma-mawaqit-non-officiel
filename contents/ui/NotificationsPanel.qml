@@ -5,6 +5,10 @@ import org.kde.kirigami as Kirigami
 import org.kde.plasma.components as PlasmaComponents
 import "logic.js" as Logic
 
+// F-24 : scope lié (voir PrayerView.qml) ; modelData/index injectés via
+// propriétés requises.
+pragma ComponentBehavior: Bound
+
 Item {
     id: notifRoot
     required property var rootNode
@@ -32,9 +36,9 @@ Item {
     // Reset direct quand le PlasmoidItem collapse (bypass la chaîne
     // main.qml → FullView → NotificationsPanel pour fiabilité).
     Connections {
-        target: rootNode
+        target: notifRoot.rootNode
         function onExpandedChanged() {
-            if (!rootNode.expanded) {
+            if (!notifRoot.rootNode.expanded) {
                 notifRoot.resetState()
             }
         }
@@ -59,7 +63,7 @@ Item {
             Layout.fillWidth: true
             
             PlasmaComponents.Label {
-                text: i18n("Votre mosquée vous informe")
+                text: i18n("Votre mosquée vous informe") // qmllint disable unqualified
                 font.pointSize: Kirigami.Theme.defaultFont.pointSize * 1.2
                 font.bold: true
                 Layout.fillWidth: true
@@ -73,7 +77,7 @@ Item {
         
         Rectangle {
             Layout.fillWidth: true
-            height: 1
+            Layout.preferredHeight: 1
             color: Kirigami.Theme.textColor
             opacity: 0.2
         }
@@ -91,6 +95,9 @@ Item {
             spacing: Kirigami.Units.largeSpacing
             
             delegate: Item {
+                id: delegateRoot
+                required property int index
+                required property var modelData
                 width: listView.width
                 implicitHeight: delegateLayout.implicitHeight + Kirigami.Units.largeSpacing
                 
@@ -100,7 +107,7 @@ Item {
                     spacing: Kirigami.Units.smallSpacing
                     
                     PlasmaComponents.Label {
-                        text: modelData.title || ""
+                        text: delegateRoot.modelData.title || ""
                         textFormat: Text.PlainText
                         font.bold: true
                         color: Kirigami.Theme.highlightColor
@@ -110,7 +117,7 @@ Item {
                     }
                     
                     PlasmaComponents.Label {
-                        text: modelData.content || ""
+                        text: delegateRoot.modelData.content || ""
                         textFormat: Text.PlainText
                         visible: text.length > 0
                         Layout.fillWidth: true
@@ -120,7 +127,7 @@ Item {
                     
                     Image {
                         id: announcementImage
-                        source: notifRoot.safeImageSource(modelData.image)
+                        source: notifRoot.safeImageSource(delegateRoot.modelData.image)
                         visible: source.toString().length > 0
                         Layout.fillWidth: true
                         Layout.maximumHeight: Kirigami.Units.gridUnit * 10
@@ -139,11 +146,11 @@ Item {
                     
                     Rectangle {
                         Layout.fillWidth: true
-                        height: 1
+                        Layout.preferredHeight: 1
                         color: Kirigami.Theme.textColor
                         opacity: 0.1
                         Layout.topMargin: Kirigami.Units.smallSpacing
-                        visible: index < listView.count - 1
+                        visible: delegateRoot.index < listView.count - 1
                     }
                 }
             }
@@ -152,7 +159,7 @@ Item {
         
         PlasmaComponents.Label {
             visible: notifRoot.model.length === 0
-            text: i18n("Aucune notification")
+            text: i18n("Aucune notification") // qmllint disable unqualified
             Layout.fillWidth: true
             Layout.fillHeight: true
             horizontalAlignment: Text.AlignHCenter

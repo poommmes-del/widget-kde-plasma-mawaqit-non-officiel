@@ -1,8 +1,11 @@
 import QtQuick
-import QtQuick.Controls
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
 import org.kde.plasma.components as PlasmaComponents
+
+// F-24 : scope lié — les Component{} chargés par les Loader accèdent aux
+// ids externes lexicalement (vérifié Qt 6.11, voir PrayerView.qml).
+pragma ComponentBehavior: Bound
 
 Item {
     id: fullRoot
@@ -130,7 +133,7 @@ Item {
                     // mosque publishes a 2nd prayer. Hidden when neither set.
                     readonly property string _j2: fullRoot.rootNode.dailyPrayerJumua2
                     readonly property string _j1: fullRoot.rootNode.dailyPrayerJumua
-                    readonly property string _txt: !_j1 ? "" : !_j2 ? i18n("%1: %2", fullRoot.rootNode.jumuaLabel, _j1) : i18n("%1: %2 / %3", fullRoot.rootNode.jumuaLabel, _j1, _j2)
+                    readonly property string _txt: !_j1 ? "" : !_j2 ? i18n("%1: %2", fullRoot.rootNode.jumuaLabel, _j1) : i18n("%1: %2 / %3", fullRoot.rootNode.jumuaLabel, _j1, _j2) // qmllint disable unqualified
                     text: _txt
                     visible: _txt !== ""
                     font.pointSize: Kirigami.Theme.defaultFont.pointSize * 0.8

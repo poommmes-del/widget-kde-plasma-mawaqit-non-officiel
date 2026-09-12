@@ -1,0 +1,61 @@
+name: CI
+
+# F-25 : Node toujours testé ; Qt6 (qmltestrunner/qmllint) et modules Plasma
+# installés au mieux — les étapes QML skippent proprement (warning, pas
+# d'échec silencieux) quand l'environnement ne les fournit pas.
+on:
+  push:
+  pull_request:
+
+jobs:
+  node:
+    name: Tests Node
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - run: npm run test:node
+
+  qml:
+    name: Tests QML + lint (Qt6)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Installation Qt6 + Plasma (au mieux)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            qt6-base-dev qt6-declarative-dev qt6-declarative-dev-tools \
+            qt6-multimedia-dev \
+            qml6-module-org-kde-kirigami \
+            plasma-workspace-dev 2>/dev/null \
+          || echo "::warning::installation Qt/Plasma partielle — les étapes QML peuvent skipper"
+      - name: Lint QML
+        run: |
+          if [ -n "${QMLLINT:-}" ] || command -v qmllint >/dev/null 2>&1 \
+              || [ -x /usr/lib/qt6/bin/qmllint ] || [ -x /usr/lib/x86_64-linux-gnu/qt6/bin/qmllint ]; then
+            npm run lint:qml
+          else
+            echo "::warning::qmllint introuvable — lint QML skippé (installer qt6-declarative-dev-tools)"
+          fi
+      - name: Tests QML (offscreen)
+        run: |
+          if [ -n "${QML_TESTRUNNER:-}" ] || command -v qmltestrunner >/dev/null 2>&1 \
+              || [ -x /usr/lib/qt6/bin/qmltestrunner ] || [ -x /usr/lib/x86_64-linux-gnu/qt6/bin/qmltestrunner ]; then
+            set +e
+            npm run test:qml > /tmp/qml-tests.log 2>&1
+            rc=$?
+            cat /tmp/qml-tests.log
+            if [ $rc -ne 0 ] && grep -q "is not installed" /tmp/qml-tests.log; then
+              echo "::warning::modules Plasma/Qt manquants dans ce runner — tests QML skippés"
+              exit 0
+            fi
+            exit $rc
+          else
+            echo "::warning::qmltestrunner introuvable — tests QML skippés (installer qt6-declarative-dev-tools)"
+          fi
