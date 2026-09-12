@@ -57,21 +57,20 @@ Item {
     readonly property int announcementsTimeoutMs: 8000
     readonly property int retryDelayMs: 2000
     readonly property int refreshCooldownMs: 10000
+    // Plafonds mémoire par endpoint (F-07), en octets.
+    readonly property int htmlMaxBytes: 2 * 1024 * 1024
+    readonly property int searchMaxBytes: 256 * 1024
+    readonly property int weatherMaxBytes: 256 * 1024
+    // API/fallback n'ont PAS de handler onTimeout : l'expiration du timer
+    // aborte le XHR (raison "timeout") et c'est la branche erreur unique qui
+    // traite err.kind === "timeout" → un seul fallback, un seul retry (F-02).
     TimeoutTimer {
         id: apiTimeoutTimer
         intervalMs: fetcher.apiTimeoutMs
-        onTimeout: function(fetchId) {
-            if (!state || fetchId !== fetcher.activeFetchId) return
-            fetcher.handleApiFetchFailure(fetchId, i18n("Timeout réseau API"))
-        }
     }
     TimeoutTimer {
         id: htmlFallbackTimeoutTimer
         intervalMs: fetcher.htmlFallbackTimeoutMs
-        onTimeout: function(fetchId) {
-            if (!state || fetchId !== fetcher.activeFetchId) return
-            fetcher.handleFinalFetchFailure(i18n("Timeout réseau fallback"))
-        }
     }
     TimeoutTimer {
         id: weatherTimeoutTimer
@@ -113,9 +112,10 @@ Item {
         announcementsRequestInFlight = false
     }
 
-    function abortTimerRequest(timer) {
-        // TimeoutTimer.stop() invokes the stored abort fn internally.
-        timer.stop()
+    function abortTimerRequest(timeoutTimer) {
+        // cancel() = désarme ET avorte le XHR en vol (F-01) ; stop() (succès)
+        // ne fait que désarmer.
+        timeoutTimer.cancel()
     }
 
     function abortPrayerRequests() {
@@ -209,12 +209,20 @@ Item {
                 if (state._destroyed) return
                 if (fetchId !== activeFetchId) return
                 apiTimeoutTimer.stop()
+                // Settlement unique (F-02) : le timeout du garde arrive ici,
+                // pas via le signal onTimeout (handler supprimé).
+                if (err && err.kind === "aborted") return // abandon : caller informé
+                if (err && err.kind === "timeout") {
+                    handleApiFetchFailure(fetchId, i18n("Timeout réseau API"))
+                    return
+                }
                 if (err && !Logic.isRetryableHttpStatus(err.httpStatus)) {
                     handleNonRetryableFailure(fetchId, err.httpStatus)
                     return
                 }
                 handleApiFetchFailure(fetchId, i18n("Erreur réseau API"))
-            }
+            },
+            { maxResponseBytes: fetcher.searchMaxBytes }
         )
         activeXhr = handle.xhr
         apiTimeoutTimer.start(fetchId, handle.abort)
@@ -280,6 +288,13 @@ Item {
                 if (state._destroyed) return
                 if (fetchId !== activeFetchId) return
                 htmlFallbackTimeoutTimer.stop()
+                // Timeout du garde fallback : settlement unique via la
+                // branche erreur (F-02), plus de handler onTimeout.
+                if (err && err.kind === "aborted") return // abandon : caller informé
+                if (err && err.kind === "timeout") {
+                    handleFinalFetchFailure(i18n("Timeout réseau fallback"))
+                    return
+                }
                 if (err && !Logic.isRetryableHttpStatus(err.httpStatus)) {
                     handleNonRetryableFailure(fetchId, err.httpStatus)
                     return
@@ -287,7 +302,8 @@ Item {
                 state.isLoading = false
                 state.statusText = i18n("Erreur réseau (fallback)")
                 scheduleRetry()
-            }
+            },
+            { maxResponseBytes: fetcher.htmlMaxBytes }
         )
         htmlFallbackTimeoutTimer.start(fetchId, handle.abort)
     }
@@ -343,7 +359,8 @@ Item {
                 if (fetchId !== announcementsFetchId) return
                 announcementsTimeoutTimer.stop()
                 announcementsRequestInFlight = false
-            }
+            },
+            { maxResponseBytes: fetcher.htmlMaxBytes }
         )
         announcementsXhr = handle.xhr
         announcementsTimeoutTimer.start(fetchId, handle.abort)
@@ -407,7 +424,8 @@ Item {
                 if (state._destroyed) return
                 if (fetchId !== weatherFetchId) return
                 weatherTimeoutTimer.stop()
-            }
+            },
+            { maxResponseBytes: fetcher.weatherMaxBytes }
         )
         weatherXhr = handle.xhr
         weatherTimeoutTimer.start(fetchId, handle.abort)

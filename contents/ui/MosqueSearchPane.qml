@@ -14,6 +14,8 @@ ColumnLayout {
     // géoloc IP envoie une adresse IP à un tiers, elle ne se déclenche
     // donc que si l'utilisateur l'a explicitement autorisée.
     property bool geoLocationEnabled: false
+    // Plafond mémoire réponse search (F-07), en octets.
+    readonly property int searchMaxBytes: 256 * 1024
 
     Layout.fillWidth: true
     Layout.fillHeight: true
@@ -107,7 +109,8 @@ ColumnLayout {
                 searchTimeout.stop()
                 searchStatus.text = i18n("Erreur réseau (%1)", err.message || "")
                 searchRetry.schedule()
-            }
+            },
+            { maxResponseBytes: searchRoot.searchMaxBytes }
         )
         searchTimeout.abortFn = handle.abort
         searchTimeout.requestSeq = seq
