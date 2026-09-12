@@ -62,7 +62,49 @@ function parseGeoCity(jsonText) {
 }
 
 const TIME_RE = /^\d{1,2}:\d{2}$/
-const SAFE_SEARCH_RE = /^[A-Za-z0-9 \-'’àâäéèêëïîôöùûüçÀÂÄÉÈÊËÏÎÔÖÙÛÜÇ]+$/
+// F-17 : validation Unicode du champ recherche (le README promet tous les
+// scripts : arabe, cyrillique, chinois…). Sémantique whitelist : lettres
+// (\p{L}), nombres (\p{N}), espace, -, ', ’, . — tout le reste (Cc, Cf,
+// pictos…) est rejeté.
+// Sonde empirique Qt 6.11 (qmltestrunner + net.test) : le flag u est accepté
+// par V4 mais \p{...} lève « Invalid regular expression » → le constructeur
+// est tenté (Node, Qt futurs) et l'on retombe sur une whitelist de ranges
+// explicites sous QML V4. Les deux chemins concordent sur tous les cas de
+// test partagés (tests/logic.test.mjs + tests/qml/tst_runtime.qml).
+function buildSafeSearchRe() {
+    try {
+        // Classe : lettre, nombre, espace, -, apostrophe ASCII ’ typographique, point.
+        return new RegExp("^[\\p{L}\\p{N} \\-'’." + "]+$", "u")
+    } catch (e) {
+        // Ranges explicites : latin accentué (Latin-1 + Extended-A), grec,
+        // cyrillique, arabe (+ Supplement), Han. Les Cf/Cc nichés dans ces
+        // ranges (U+0600-0605, U+061C, U+06DD…) sont éliminés au préalable
+        // par UNSAFE_FORMAT_RE.
+        return new RegExp("^[0-9A-Za-z \\-'’." +
+            "\\u00C0-\\u024F\\u0370-\\u03FF\\u0400-\\u0481\\u048A-\\u04FF" +
+            "\\u0600-\\u06FF\\u0750-\\u077F\\u4E00-\\u9FFF]+$")
+    }
+}
+const SAFE_SEARCH_RE = buildSafeSearchRe()
+// Rejet explicite des catégories Cc (contrôles) et Cf (formats) : soft
+// hyphen, Cf arabes, zero-widths, bidi overrides (U+202E…), BOM,
+// interlinéaires. La whitelist « accepte » — ce rejet rend explicite et
+// engine-indépendant le refus des invisibles.
+const UNSAFE_FORMAT_RE = /[\u0000-\u001F\u007F-\u009F\u00AD\u0600-\u0605\u061C\u06DD\u070F\u08E2\u200B-\u200F\u202A-\u202E\u2060-\u2064\u2066-\u206F\uFEFF\uFFF9-\uFFFB]/
+
+// Longueur en CODE POINTS. Array.from(string) est hors spec sous V4
+// (il compte les unités UTF-16 — sonde qmltestrunner Qt 6.11) : comptage
+// manuel des paires de surrogates, identique sous Node et QML.
+function codePointLength(s) {
+    let n = 0
+    for (let i = 0; i < s.length; ++i) {
+        const c = s.charCodeAt(i)
+        if (c >= 0xD800 && c <= 0xDBFF && i + 1 < s.length &&
+            s.charCodeAt(i + 1) >= 0xDC00 && s.charCodeAt(i + 1) <= 0xDFFF) ++i
+        ++n
+    }
+    return n
+}
 
 // Parseur URL strict et canonique (F-06) — source de vérité UNIQUE.
 // Le moteur JS de QML (V4) n'expose pas de global URL fiable : parsing
@@ -209,9 +251,13 @@ function buildMobilePageUrl(rawUrl, locale, slug) {
 
 function isSafeSearchInput(raw) {
     if (typeof raw !== "string") return false
-    if (raw.length === 0 || raw.length > MAX_SEARCH_INPUT_LENGTH) return false
-    // Reject control chars (CR/LF/NUL/TAB/etc.)
-    if (/[\x00-\x1F\x7F]/.test(raw)) return false
+    if (raw.length === 0) return false
+    // F-17 : borne en CODE POINTS (pas en unités UTF-16 — pénaliserait
+    // arbitrairement les scripts hors BMP).
+    if (codePointLength(raw) > MAX_SEARCH_INPUT_LENGTH) return false
+    // Rejet explicite Cc (contrôles CR/LF/NUL/TAB…) + Cf (zéro-widths,
+    // bidi overrides type U+202E, BOM…) — cf. UNSAFE_FORMAT_RE.
+    if (UNSAFE_FORMAT_RE.test(raw)) return false
     return SAFE_SEARCH_RE.test(raw)
 }
 

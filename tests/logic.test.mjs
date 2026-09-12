@@ -404,6 +404,33 @@ check("isSafeSearchInput rejects control chars and long input", () => {
     assert.equal(isSafeSearchInput("javascript:alert(1)"), false)
 })
 
+// F-17 : validation Unicode (README promet arabe/cyrillique/tous scripts).
+check("isSafeSearchInput accepts non-Latin scripts (F-17)", () => {
+    assert.equal(isSafeSearchInput("مسجد"), true)                 // arabe
+    assert.equal(isSafeSearchInput("мечеть"), true)                // cyrillique
+    assert.equal(isSafeSearchInput("清真寺"), true)                 // chinois (Han)
+    assert.equal(isSafeSearchInput("Mosquée cairo-9 rue"), true)   // latin accentué + chiffres
+    assert.equal(isSafeSearchInput("مسجد السلام"), true)           // arabe avec espace
+    assert.equal(isSafeSearchInput("12 rue."), true)               // points autorisés
+})
+
+check("isSafeSearchInput rejects Cc/Cf: bidi, zero-width, BOM (F-17)", () => {
+    assert.equal(isSafeSearchInput("مسجد\u202E"), false)           // RLO bidi override
+    assert.equal(isSafeSearchInput("a\u202Eb"), false)
+    assert.equal(isSafeSearchInput("a\u200Bb"), false)             // zero-width space
+    assert.equal(isSafeSearchInput("a\uFEFFb"), false)             // BOM
+    assert.equal(isSafeSearchInput("me\u200Bčеть"), false)
+    assert.equal(isSafeSearchInput("\u0600x"), false)              // Cf arabe (ARABIC NUMBER SIGN)
+})
+
+check("isSafeSearchInput borne en code points (F-17)", () => {
+    assert.equal(isSafeSearchInput("م".repeat(MAX_SEARCH_INPUT_LENGTH)), true)
+    assert.equal(isSafeSearchInput("م".repeat(MAX_SEARCH_INPUT_LENGTH + 1)), false)
+    // 200 lettres astrales (Deseret, \p{L}) = 400 unités UTF-16 mais 200 code
+    // points → accepté si décompte en code points, rejeté si .length UTF-16.
+    assert.equal(isSafeSearchInput("\u{10400}".repeat(200)), true)
+})
+
 check("sanitizeSearchResults caps and truncates API results", () => {
     const raw = Array.from({ length: MAX_SEARCH_RESULTS + 5 }, (_, i) => ({
         name: "N".repeat(MAX_SEARCH_RESULT_TEXT_LENGTH + 5),

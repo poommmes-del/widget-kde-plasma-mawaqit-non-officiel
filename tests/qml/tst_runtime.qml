@@ -1,5 +1,6 @@
 import QtQuick 2.15
 import QtTest 1.3
+import "../../contents/ui/logic.js" as Logic
 
 TestCase {
     name: "MawaqitRuntimeBackend"
@@ -367,6 +368,25 @@ TestCase {
             cachedConfDataTs: Math.floor(Date.now() / 1000)
         })
         compare(b.mosqueName, "Cache OK", "payload valide doit être appliqué depuis le cache")
+    }
+
+    // === F-17 : validation Unicode du champ recherche, sous le moteur QML ===
+    // Assertions limitées au comportement COMMUN aux deux chemins de
+    // SAFE_SEARCH_RE (constructeur \p{...} sous Node, whitelist de ranges
+    // sous QML V4 — le probe a prouvé que V4 rejette \p{...}).
+    function test_search_input_unicode_qml_engine() {
+        verify(Logic.isSafeSearchInput("مسجد"), "arabe doit être accepté (F-17)")
+        verify(Logic.isSafeSearchInput("мечеть"), "cyrillique doit être accepté (F-17)")
+        verify(Logic.isSafeSearchInput("清真寺"), "chinois doit être accepté (F-17)")
+        verify(Logic.isSafeSearchInput("Mosquée cairo-9"), "latin accentué + chiffres")
+        verify(!Logic.isSafeSearchInput("مسجد\u202E"), "bidi override U+202E rejeté (F-17)")
+        verify(!Logic.isSafeSearchInput("a\u200Bb"), "zero-width rejeté (F-17)")
+        verify(!Logic.isSafeSearchInput("a\uFEFFb"), "BOM rejeté (F-17)")
+        verify(!Logic.isSafeSearchInput("\u0600x"), "Cf arabe rejeté (F-17)")
+        verify(!Logic.isSafeSearchInput("javascript:alert(1)"))
+        verify(!Logic.isSafeSearchInput(""))
+        verify(Logic.isSafeSearchInput("م".repeat(256)))
+        verify(!Logic.isSafeSearchInput("م".repeat(257)))
     }
 
     // === Smoke load composants (guard #11) ===
