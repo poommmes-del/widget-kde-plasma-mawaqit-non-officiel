@@ -92,7 +92,15 @@ Item {
     property string lastPrayerDataDay: ""
     property double lastCountdownTickMs: 0
     property double lastWakeRefreshMs: 0
-    property bool timersActive: true
+    // F-21 : inactif au démarrage — startLifecycle() l'active uniquement
+    // quand visible && URL valide && données utilisables. Les timers
+    // refresh/countdown sont bindés dessus (running: timersActive).
+    property bool timersActive: false
+    // Visibilité du widget à l'écran (compact ou full) — posée par
+    // main.qml onVisibleChanged (PlasmoidItem.visible). Le countdown reste
+    // actif panneau fermé : CompactView affiche le countdown et
+    // PlasmoidItem.visible reste vrai dans ce cas.
+    property bool widgetVisible: true
     property bool _destroyed: false
 
     // Pre-computed prayer labels (avoids array alloc on every view bind)
@@ -420,7 +428,8 @@ Item {
         if (!dailyPrayerTimes || dailyPrayerTimes.length < 6) return
         const now = _now()
         for (let i = 0; i < 6; ++i) {
-            const prayerDate = Logic.timeToDate(dailyPrayerTimes[i], false)
+            // F-15 : base explicite — le highlight suit l'horloge injectée.
+            const prayerDate = Logic.timeToDate(dailyPrayerTimes[i], false, now)
             const msSincePrayer = now - prayerDate
             if (msSincePrayer >= 0 && msSincePrayer < prayerHighlightWindowMs) {
                 prayerHighlightActive = true
@@ -491,6 +500,7 @@ Item {
     // Reset complet à l' changement de mosquée : l'état affiché de
     // l'ancienne mosquée ne doit pas persister pendant le nouveau fetch,
     // et la dédup notifications repart à zéro (nouvelle grille horaire).
+    // F-21 : repasse par stopLifecycle (timers + one-shot désarmés).
     function clearMosqueState() {
         mosqueName = ""
         rawConfTimes = []
@@ -505,7 +515,7 @@ Item {
         _announcementsJson = ""
         lastPlayedPrayerTime = ""
         lastPrayerDataDay = ""
-        prayerNotificationTimer.stop()
+        stopLifecycle()
         clearWeatherState()
         // F-03 : la météo/UUID de l'ancienne mosquée ne survit PAS au
         // changement de cible — en mémoire ET en cache (purge différée).
@@ -524,8 +534,25 @@ Item {
                       "cachedWeatherUuid", "cachedWeatherCity"])
     }
 
-    // === Lifecycle ===
+    // === Lifecycle (F-21) ===
+    // Timers actifs ssi le widget est VISIBLE à l'écran (compact ou full —
+    // PlasmoidItem.visible, propagé via widgetVisible) ET a une cible valide
+    // ET des données utilisables. Le countdown reste actif panneau fermé :
+    // CompactView affiche le countdown et PlasmoidItem.visible reste vrai.
     signal prayerStarted(string prayerName, string prayerTime)
+
+    function startLifecycle() {
+        if (!widgetVisible || !hasValidTargetUrl() || !hasUsablePrayerData()) {
+            stopLifecycle()
+            return
+        }
+        timersActive = true
+    }
+    function stopLifecycle() {
+        timersActive = false
+        prayerNotificationTimer.stop()
+        if (pFetcher) pFetcher.stopRetryTimer()
+    }
 
     Component.onCompleted: {
         lastCountdownTickMs = _nowMs()
@@ -636,11 +663,16 @@ Item {
                 _purgeMosqueIdentityCache()
             }
         }
+        // F-21 : le lifecycle reflète l'état hydraté — actif seulement si
+        // des données utilisables ont survécu (sinon le fetch suivant
+        // réactivera sur succès conf).
+        if (hasUsablePrayerData()) startLifecycle()
+        else stopLifecycle()
     }
 
     Component.onDestruction: {
         _destroyed = true
-        timersActive = false
+        stopLifecycle()
         pFetcher.abortActiveRequests()
         pCache.flushImmediate()
     }

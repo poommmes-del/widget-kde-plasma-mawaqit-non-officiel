@@ -132,14 +132,20 @@ PlasmoidItem {
         }
     }
 
-    // === Cycle de vie visuel ===
+    // === Cycle de vie visuel (F-21) ===
+    // timersActive n'est plus bindé directement : le backend centralise
+    // start/stopLifecycle (visible && URL valide && données). Le countdown
+    // reste actif panneau fermé : PlasmoidItem.visible couvre compact+full.
     onVisibleChanged: {
-        backend.timersActive = visible
+        backend.widgetVisible = visible
         if (visible) {
+            backend.startLifecycle()
             backend.lastCountdownTickMs = backend._nowMs()
             backend.handleWakeOrClockJump()
             backend.recalculateCountdown()
             backend.updatePrayerHighlight()
+        } else {
+            backend.stopLifecycle()
         }
     }
 
@@ -155,6 +161,13 @@ PlasmoidItem {
                 }
             }
         }
+    }
+
+    Component.onCompleted: {
+        // Lancement caché : le backend est né avec widgetVisible=true —
+        // réaligner sur la visibilité réelle avant tout wakeup.
+        backend.widgetVisible = visible
+        if (!visible) backend.stopLifecycle()
     }
 
     // === Représentations ===

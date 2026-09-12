@@ -464,12 +464,14 @@ function computeNextPrayer(dailyPrayerTimes, nowDate) {
     }
     const now = nowDate || new Date()
     for (let i = 0; i < 6; ++i) {
-        const candidate = timeToDate(dailyPrayerTimes[i], false)
+        // F-15 : l'horloge injectée traverse partout — la base des
+        // candidats est TOUJOURS nowDate, jamais la date système.
+        const candidate = timeToDate(dailyPrayerTimes[i], false, now)
         if (candidate > now) {
             return { index: i, time: dailyPrayerTimes[i], date: candidate }
         }
     }
-    return { index: 0, time: dailyPrayerTimes[0], date: timeToDate(dailyPrayerTimes[0], true) }
+    return { index: 0, time: dailyPrayerTimes[0], date: timeToDate(dailyPrayerTimes[0], true, now) }
 }
 
 function isValidTime(hhmm) {
@@ -480,10 +482,25 @@ function isValidTime(hhmm) {
     return hour >= 0 && hour <= 23 && minute >= 0 && minute <= 59
 }
 
-function timeToDate(hhmm, addDay) {
-    if (!hhmm) return new Date();
+// Politique fuseau (F-15) : les horaires publiés par Mawaqit sont LOCAUX à
+// la mosquée ; le widget les interprète dans le fuseau du POSTE, sans
+// conversion (new Date + setHours = heure locale système). Une mosquée dans
+// un autre fuseau affichera donc un countdown décalé — comportement historique
+// conservé faute de fuseau IANA exposé par l'API.
+// TODO(fuseau) : si l'API fournit un jour un fuseau (champ timezone/iana),
+// convertir ici (baseDate en UTC + offset mosquée) et couvrir DST/fuseau
+// différent par tests dédiés.
+// baseDate explicite (défaut système pour compat) : tout appel métier passe
+// _now()/nowDate — jamais de new Date() implicite dans les chemins testés.
+// Détection duck-typée (pas instanceof Date) : les tests Node chargent
+// logic.js via vm (realm distinct), et QML V4 a son propre objet Date.
+function timeToDate(hhmm, addDay, baseDate) {
+    const hasBase = baseDate && typeof baseDate.getTime === "function"
+        && !isNaN(baseDate.getTime())
+    const base = hasBase ? new Date(baseDate.getTime()) : new Date()
+    if (!hhmm) return base;
     const parts = hhmm.split(":")
-    const d = new Date()
+    const d = new Date(base.getTime())
     d.setSeconds(0)
     d.setMilliseconds(0)
     d.setHours(Number(parts[0]), Number(parts[1]), 0, 0)

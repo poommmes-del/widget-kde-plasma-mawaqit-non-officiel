@@ -13,6 +13,10 @@ Item {
     // Reference to backend (state owner)
     property var state: null
 
+    // Transport injectable (F-13 testabilité, même pattern que
+    // MosqueSearchPane) — défaut Net.httpGetAsync, faux XHR en tests.
+    property var httpGet: Net.httpGetAsync
+
     // XHRs (exposed via alias from parent for backwards compat)
     property var activeXhr: null
     property var weatherXhr: null
@@ -150,7 +154,42 @@ Item {
         abortAnnouncementsRequest()
     }
 
+    // Arrêt du retry différé (F-21 : stopLifecycle centralisé).
+    function stopRetryTimer() {
+        retryTimer.stop()
+    }
+
+    // F-18 : nettoyage ciblé — ne vide la propriété QUE si elle pointe
+    // encore le handle du terminal courant (réponse obsolète inoffensive).
+    // Sans handle (appel direct tests), vide si le fetchId correspond —
+    // le caller a déjà vérifié l'anti-race.
+    function clearActiveXhrIfCurrent(handle) {
+        if (!handle || !handle.xhr) {
+            activeXhr = null
+            return
+        }
+        if (activeXhr === handle.xhr) activeXhr = null
+    }
+    function clearAnnouncementsXhrIfCurrent(handle) {
+        if (!handle || !handle.xhr) {
+            announcementsXhr = null
+            return
+        }
+        if (announcementsXhr === handle.xhr) announcementsXhr = null
+    }
+    function clearWeatherXhrIfCurrent(handle) {
+        if (!handle || !handle.xhr) {
+            weatherXhr = null
+            return
+        }
+        if (weatherXhr === handle.xhr) weatherXhr = null
+    }
+
     // === Fetch: next prayer (primary API) ===
+    // F-13 : les annonces ne partent plus AVANT la réponse API — elles sont
+    // déclenchées APRÈS le terminal conf (succès API/fallback). Zéro HTML
+    // au démarrage du fetch, un seul document HTML par refresh (réutilisé
+    // quand fallback et annonces partagent la même URL).
     function fetchNextPrayer() {
         if (!state) return
         const rawUrl = (state.settings.targetUrl || "").trim()
@@ -165,6 +204,8 @@ Item {
             state.nextPrayerName = ""
             state.nextPrayerTime = ""
             state.countdownText = ""
+            // F-21 : cible vide → lifecycle inactif, jamais de timers.
+            if (state.stopLifecycle) state.stopLifecycle()
             return
         }
         if (!state.hasValidTargetUrl()) {
@@ -177,6 +218,7 @@ Item {
             state.nextPrayerName = ""
             state.nextPrayerTime = ""
             state.countdownText = ""
+            if (state.stopLifecycle) state.stopLifecycle()
             return
         }
         const fetchId = ++activeFetchId
@@ -187,31 +229,39 @@ Item {
             abortPrayerRequests()
             state.statusText = i18n("URL invalide: slug introuvable")
             state.isLoading = false
+            if (state.stopLifecycle) state.stopLifecycle()
             return
         }
-        fetchAnnouncements()
         state.isLoading = true
         state.statusText = i18n("Chargement…")
         retryHelper.reset()
 
         const url = Logic.buildSearchApiUrl(slug)
-        const handle = Net.httpGetAsync(url,
+        const handle = httpGet(url,
             function(result) {
-                handleApiResponse(fetchId, result.responseText, slug)
+                const text = result ? result.responseText : ""
+                result = null
+                handleApiResponse(fetchId, text, slug, handle)
             },
             function(err) {
                 if (state._destroyed) return
                 if (fetchId !== activeFetchId) return
                 apiTimeoutTimer.stop()
+                // F-18 : le terminal erreur libère la réf ssi elle est la courante.
+                clearActiveXhrIfCurrent(handle)
+                err = err || null
+                const kind = err ? err.kind : ""
+                const httpStatus = err ? err.httpStatus : 0
+                err = null
                 // Settlement unique (F-02) : le timeout du garde arrive ici,
                 // pas via le signal onTimeout (handler supprimé).
-                if (err && err.kind === "aborted") return // abandon : caller informé
-                if (err && err.kind === "timeout") {
+                if (kind === "aborted") return // abandon : caller informé
+                if (kind === "timeout") {
                     handleApiFetchFailure(fetchId, i18n("Timeout réseau API"))
                     return
                 }
-                if (err && !Logic.isRetryableHttpStatus(err.httpStatus)) {
-                    handleNonRetryableFailure(fetchId, err.httpStatus)
+                if (!Logic.isRetryableHttpStatus(httpStatus)) {
+                    handleNonRetryableFailure(fetchId, httpStatus)
                     return
                 }
                 handleApiFetchFailure(fetchId, i18n("Erreur réseau API"))
@@ -239,19 +289,28 @@ Item {
     // Settlement succès API (F-09) : validation stricte du DTO AVANT toute
     // application. Payload invalide → chemin d'échec (fallback/retry),
     // pas de cache, jamais "À jour", dernier cache sain conservé.
-    function handleApiResponse(fetchId, responseText, slug) {
+    // F-13 : succès conf → annonces APRÈS (jamais avant) + lifecycle.
+    // F-18 : vide activeXhr ssi handle courant, puis vide les locals.
+    function handleApiResponse(fetchId, responseText, slug, handle) {
         if (!state || state._destroyed) return
         if (fetchId !== activeFetchId) return
         apiTimeoutTimer.stop()
+        clearActiveXhrIfCurrent(handle)
         const raw = Logic.extractConfFromSearchResponse(responseText, slug)
+        responseText = null
         // extract valide déjà ; re-normaliser est neutre et garantit
         // qu'aucun DTO non validé n'atteint applyConfData.
         const conf = raw ? Logic.normalizeConfPayload(raw, slug) : null
+        // F-18 : ne plus conserver la forme brute après parsing.
+        // (raw est const — on laisse le GC via fin de scope ; responseText
+        // déjà vidé ci-dessus.)
         if (conf) {
             state.isLoading = false
             state.applyConfData(conf)
             persistPrayerCache(conf, slug)
             state.statusText = i18n("À jour")
+            if (state.startLifecycle) state.startLifecycle()
+            fetchAnnouncements()
         } else {
             handleApiFetchFailure(fetchId, i18n("Erreur de format API"))
         }
@@ -285,10 +344,16 @@ Item {
     // vit désormais dans normalizeConfPayload (divergence → null).
     // Payload invalide : pas de cache, jamais "À jour", dernier cache sain
     // conservé, on schedule un retry comme avant.
-    function handleFallbackResponse(fetchId, responseText) {
+    // F-13 : HTML unique — si le fallback a déjà fetché la page des annonces
+    // (même URL que mobilePageUrl), réutiliser SON responseText pour les
+    // annonces au lieu de re-fetch ; sinon enchaîner séquentiellement
+    // fallback → annonces (jamais en parallèle).
+    // F-18 : vide activeXhr ssi handle courant, puis vide les locals.
+    function handleFallbackResponse(fetchId, responseText, fallbackUrl, handle) {
         if (!state || state._destroyed) return
         if (fetchId !== activeFetchId) return
         htmlFallbackTimeoutTimer.stop()
+        clearActiveXhrIfCurrent(handle)
         state.isLoading = false
         const raw = Logic.extractConfData(responseText)
         const conf = raw ? Logic.normalizeConfPayload(raw, state.currentSlug()) : null
@@ -296,8 +361,26 @@ Item {
             state.applyConfData(conf)
             persistPrayerCache(conf, state.currentSlug())
             state.statusText = i18n("À jour")
+            if (state.startLifecycle) state.startLifecycle()
+            // F-13 : réutilisation du document déjà téléchargé quand les URLs
+            // coïncident (cible mobile) — sinon fetch séquentiel.
+            const annUrl = state.mobilePageUrl()
+            const fbUrl = fallbackUrl || state.currentUrl()
+            if (fbUrl && annUrl && fbUrl === annUrl) {
+                const slug = state.currentSlug()
+                announcementsLastFetchTsSec = Math.floor(Date.now() / 1000)
+                announcementsLastFetchSlug = slug
+                announcementsRequestInFlight = false
+                const items = Logic.extractAnnouncementsFromHtml(responseText)
+                responseText = null
+                state.updateAnnouncements(items)
+            } else {
+                responseText = null
+                fetchAnnouncements()
+            }
             return
         }
+        responseText = null
         state.statusText = i18n("Erreur de format (fallback)")
         scheduleRetry()
     }
@@ -306,23 +389,30 @@ Item {
         if (!state) return
         if (state._dbg) state._dbg("API failed, using HTML fallback: " + reason)
         const fallbackUrl = state.currentUrl()
-        const handle = Net.httpGetAsync(fallbackUrl,
+        const handle = httpGet(fallbackUrl,
             function(result) {
-                handleFallbackResponse(fetchId, result.responseText)
+                const text = result ? result.responseText : ""
+                result = null
+                handleFallbackResponse(fetchId, text, fallbackUrl, handle)
             },
             function(err) {
                 if (state._destroyed) return
                 if (fetchId !== activeFetchId) return
                 htmlFallbackTimeoutTimer.stop()
+                clearActiveXhrIfCurrent(handle)
                 // Timeout du garde fallback : settlement unique via la
                 // branche erreur (F-02), plus de handler onTimeout.
-                if (err && err.kind === "aborted") return // abandon : caller informé
-                if (err && err.kind === "timeout") {
+                err = err || null
+                const kind = err ? err.kind : ""
+                const httpStatus = err ? err.httpStatus : 0
+                err = null
+                if (kind === "aborted") return // abandon : caller informé
+                if (kind === "timeout") {
                     handleFinalFetchFailure(i18n("Timeout réseau fallback"))
                     return
                 }
-                if (err && !Logic.isRetryableHttpStatus(err.httpStatus)) {
-                    handleNonRetryableFailure(fetchId, err.httpStatus)
+                if (!Logic.isRetryableHttpStatus(httpStatus)) {
+                    handleNonRetryableFailure(fetchId, httpStatus)
                     return
                 }
                 state.isLoading = false
@@ -331,6 +421,8 @@ Item {
             },
             { maxResponseBytes: fetcher.htmlMaxBytes }
         )
+        // Le fallback est la requête prière courante (F-18 : traçée).
+        activeXhr = handle.xhr
         htmlFallbackTimeoutTimer.start(fetchId, handle.abort)
     }
 
@@ -369,22 +461,28 @@ Item {
 
         announcementsRequestInFlight = true
         const fetchId = ++announcementsFetchId
-        const handle = Net.httpGetAsync(url,
+        const handle = httpGet(url,
             function(result) {
                 if (state._destroyed) return
                 if (fetchId !== announcementsFetchId) return
                 announcementsTimeoutTimer.stop()
+                // F-18 : vide ssi handle courant, puis vide le local.
+                clearAnnouncementsXhrIfCurrent(handle)
                 announcementsRequestInFlight = false
                 announcementsLastFetchTsSec = Math.floor(Date.now() / 1000)
                 announcementsLastFetchSlug = slug
-                const items = Logic.extractAnnouncementsFromHtml(result.responseText)
+                const text = result ? result.responseText : ""
+                result = null
+                const items = Logic.extractAnnouncementsFromHtml(text)
                 state.updateAnnouncements(items)
             },
             function(err) {
                 if (state._destroyed) return
                 if (fetchId !== announcementsFetchId) return
                 announcementsTimeoutTimer.stop()
+                clearAnnouncementsXhrIfCurrent(handle)
                 announcementsRequestInFlight = false
+                err = null
             },
             { maxResponseBytes: fetcher.htmlMaxBytes }
         )
@@ -417,13 +515,16 @@ Item {
             return
         }
         const url = Logic.buildWeatherApiUrl(uuid)
-        const handle = Net.httpGetAsync(url,
+        const handle = httpGet(url,
             function(result) {
                 if (state._destroyed) return
                 if (fetchId !== weatherFetchId) return
                 weatherTimeoutTimer.stop()
+                clearWeatherXhrIfCurrent(handle)
                 try {
-                    const data = JSON.parse(result.responseText)
+                    const text = result ? result.responseText : ""
+                    result = null
+                    const data = JSON.parse(text)
                     const current = Logic.parseMawaqitWeather(data)
                     if (current) {
                         applyWeatherPayload(current)
@@ -453,6 +554,8 @@ Item {
                 if (state._destroyed) return
                 if (fetchId !== weatherFetchId) return
                 weatherTimeoutTimer.stop()
+                clearWeatherXhrIfCurrent(handle)
+                err = null
             },
             { maxResponseBytes: fetcher.weatherMaxBytes }
         )

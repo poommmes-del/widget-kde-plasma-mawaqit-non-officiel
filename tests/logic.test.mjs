@@ -687,6 +687,49 @@ check("timeToDate anchors today and shifts with addDay", () => {
   assert.equal(b.getTime() - a.getTime(), 24 * 3600 * 1000)
 })
 
+// F-15 : horloge explicite — timeToDate(hhmm, addDay, baseDate) ancre sur
+// la base, computeNextPrayer passe TOUJOURS nowDate (reproduction review
+// inversée : nowDate=2026-09-18 vs système → Fajr 2026-09-19, pas 2026-09-13).
+check("F-15 timeToDate honore baseDate explicite", () => {
+  const base = new Date(2026, 8, 18, 12, 0, 0, 0)
+  const d = extra.timeToDate("05:00", false, base)
+  assert.equal(d.getFullYear(), 2026)
+  assert.equal(d.getMonth(), 8)
+  assert.equal(d.getDate(), 18)
+  assert.equal(d.getHours(), 5)
+  assert.equal(d.getMinutes(), 0)
+  const d2 = extra.timeToDate("05:00", true, base)
+  assert.equal(d2.getDate(), 19)
+  assert.equal(d2.getTime() - d.getTime(), 24 * 3600 * 1000)
+  // Compat : sans base, ancrage système (ancien comportement préservé).
+  const s = extra.timeToDate("05:00", false)
+  const now = new Date()
+  assert.equal(s.getFullYear(), now.getFullYear())
+  assert.equal(s.getMonth(), now.getMonth())
+  assert.equal(s.getDate(), now.getDate())
+})
+
+check("F-15 computeNextPrayer suit nowDate, pas la date système", () => {
+  const times = ["05:00", "06:30", "13:00", "16:00", "19:00", "21:00"]
+  const nowDate = new Date(2026, 8, 18, 23, 59, 0, 0)
+  const next = computeNextPrayer(times, nowDate)
+  assert.equal(next.index, 0)
+  assert.equal(next.time, "05:00")
+  assert.ok(next.date > nowDate, "Fajr suivant après nowDate, got " + next.date)
+  assert.equal(next.date.getFullYear(), 2026)
+  assert.equal(next.date.getMonth(), 8)
+  assert.equal(next.date.getDate(), 19)
+})
+
+check("F-15 computeNextPrayer midi suit nowDate", () => {
+  const times = ["05:00", "06:30", "13:00", "16:00", "19:00", "21:00"]
+  const nowDate = new Date(2026, 8, 18, 10, 0, 0, 0)
+  const next = computeNextPrayer(times, nowDate)
+  assert.equal(next.index, 2)
+  assert.equal(next.time, "13:00")
+  assert.equal(next.date.getDate(), 18)
+})
+
 check("normalizeMawaqitUrl forces scheme, keeps existing", () => {
   assert.equal(extra.normalizeMawaqitUrl("mawaqit.net/fr/x"), "https://mawaqit.net/fr/x")
   assert.equal(extra.normalizeMawaqitUrl("http://mawaqit.net/fr/x"), "http://mawaqit.net/fr/x")
