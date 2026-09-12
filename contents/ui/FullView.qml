@@ -54,7 +54,7 @@ Item {
                 MosqueSearchPane {
                     id: searchPane
                     localeCode: fullRoot.rootNode.configuredLocale()
-                    geoLocationEnabled: Plasmoid.configuration.enableGeoLocation
+                    geoLocationEnabled: fullRoot.rootNode.enableGeoLocation
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     onUrlSelected: function(url) {
@@ -89,6 +89,32 @@ Item {
                 Layout.fillWidth: true
                 visible: fullRoot.rootNode.isLoading
                 indeterminate: true
+            }
+            // F-23 : statut du backend visible (hors nominal) + retry quand
+            // aucune donnée exploitable. Strings backend déjà safe, PlainText
+            // par prudence (F-10 : toute donnée distante en PlainText).
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: Kirigami.Units.smallSpacing
+                PlasmaComponents.Label {
+                    id: statusLabel
+                    objectName: "statusLabel"
+                    readonly property string _status: fullRoot.rootNode.statusText
+                    readonly property bool _nominal: _status === "" || _status === i18n("À jour") || _status === i18n("Chargement…") // qmllint disable unqualified
+                    text: _status
+                    visible: !_nominal
+                    textFormat: Text.PlainText
+                    elide: Text.ElideRight
+                    Layout.fillWidth: true
+                    font.pointSize: Kirigami.Theme.defaultFont.pointSize * 0.8
+                    opacity: 0.8
+                }
+                PlasmaComponents.ToolButton {
+                    objectName: "retryButton"
+                    text: i18n("Réessayer") // qmllint disable unqualified
+                    visible: !fullRoot.rootNode.isLoading && !fullRoot.rootNode.hasUsablePrayerData()
+                    onClicked: fullRoot.rootNode.fetchNextPrayer()
+                }
             }
             PrayerView {
                 rootNode: fullRoot.rootNode

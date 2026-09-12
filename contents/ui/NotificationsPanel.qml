@@ -101,6 +101,7 @@ Item {
                     
                     PlasmaComponents.Label {
                         text: modelData.title || ""
+                        textFormat: Text.PlainText
                         font.bold: true
                         color: Kirigami.Theme.highlightColor
                         visible: text.length > 0
@@ -110,6 +111,7 @@ Item {
                     
                     PlasmaComponents.Label {
                         text: modelData.content || ""
+                        textFormat: Text.PlainText
                         visible: text.length > 0
                         Layout.fillWidth: true
                         wrapMode: Text.Wrap

@@ -72,6 +72,11 @@ PlasmoidItem {
     property bool showConfig: false
     property bool showAnnouncementsPanel: false
 
+    // F-05 : l'objet attaché Plasmoid n'existe que dans le contexte racine du
+    // plasmoid — les enfants chargés hors de ce contexte (Loader/Component)
+    // n'y ont pas accès. On expose l'option ici, les vues bindent rootNode.
+    readonly property bool enableGeoLocation: Plasmoid.configuration.enableGeoLocation
+
     // === Méthodes deleguées au backend (pures, sans réseau) ===
     function configuredLocale() { return backend.configuredLocale() }
     function currentSlug() { return backend.currentSlug() }

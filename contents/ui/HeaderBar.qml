@@ -19,6 +19,7 @@ RowLayout {
     
     PlasmaComponents.Label {
         text: headerRoot.rootNode.mosqueName || "Mawaqit"
+        textFormat: Text.PlainText
         font.pointSize: Kirigami.Theme.defaultFont.pointSize * 1.5
         font.bold: true
         Layout.fillWidth: true

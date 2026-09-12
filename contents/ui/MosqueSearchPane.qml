@@ -167,6 +167,7 @@ ColumnLayout {
             onTextEdited: searchDebounce.restart()
         }
         Button {
+            objectName: "geoButton"
             icon.name: "find-location"
             visible: searchRoot.geoLocationEnabled
             onClicked: searchRoot.autoLocate()
@@ -222,12 +223,14 @@ ColumnLayout {
                 spacing: 2
                 Label {
                     text: model.name
+                    textFormat: Text.PlainText
                     font.bold: true
                     elide: Text.ElideRight
                     width: parent.width
                 }
                 Label {
                     text: model.localisation || ""
+                    textFormat: Text.PlainText
                     font.pixelSize: 11
                     opacity: 0.7
                     elide: Text.ElideRight
