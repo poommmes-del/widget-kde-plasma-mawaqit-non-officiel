@@ -25,7 +25,9 @@ Item {
     property int announcementsLastFetchTsSec: 0
     property string announcementsLastFetchSlug: ""
     property bool announcementsRequestInFlight: false
-    readonly property int announcementsFetchTtlMs: 5 * 60 * 1000
+    // TTL annonces : constante unique côté logic.js (F-04) — le backend
+    // l'hydrate au démarrage lit la même valeur, aucun nombre magic dupliqué.
+    readonly property int announcementsFetchTtlMs: Logic.announcementsCacheTtlMs()
 
     // Refresh click throttle
     property double lastRefreshClickMs: 0
@@ -105,7 +107,10 @@ Item {
     }
     function clearAnnouncementsCache() {
         if (state && state.pCache) {
-            state.pCache.clear(["cachedAnnouncements", "cachedAnnouncementsTs"])
+            // F-04 : l'identité (slug + version) voyage avec le payload —
+            // purge des 4 clés, pas seulement data + ts.
+            state.pCache.clear(["cachedAnnouncements", "cachedAnnouncementsTs",
+                                "cachedAnnouncementsSlug", "cachedAnnouncementsVersion"])
         }
         announcementsLastFetchTsSec = 0
         announcementsLastFetchSlug = ""
@@ -433,8 +438,11 @@ Item {
                             state.pCache.setProperty("cachedWeatherUuid", uuid)
                             state.pCache.setProperty("cachedWeatherCity", uuid)
                             // Startup recovery key (used by Component.onCompleted
-                            // to fetch weather when API/HTML both fail).
+                            // to fetch weather when API/HTML both fail). F-03 :
+                            // persisté AVEC son slug — la restauration refuse
+                            // un UUID dont le slug ne serait pas la cible.
                             state.pCache.setProperty("cachedMosqueUuid", uuid)
+                            state.pCache.setProperty("cachedMosqueSlug", state.currentSlug())
                         }
                     }
                 } catch (e) {

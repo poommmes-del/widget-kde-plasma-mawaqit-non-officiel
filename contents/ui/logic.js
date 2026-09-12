@@ -5,6 +5,13 @@ const DEFAULT_WEATHER_CACHE_TTL_MS = 45 * 60 * 1000
 const DEFAULT_MAX_RETRY_COUNT = 3
 const MAX_ANNOUNCEMENTS = 20
 const MAX_ANNOUNCEMENT_TEXT_LENGTH = 1200
+// F-08 : borne image (reprise par isSafeRemoteImageUrl) + plafond mémoire du
+// JSON total du tableau normalisé (au-delà : troncature par la fin).
+const MAX_ANNOUNCEMENT_IMAGE_LENGTH = 2048
+const MAX_ANNOUNCEMENTS_JSON_BYTES = 256 * 1024
+// TTL du cache annonces (identité slug+version+âge) — source de vérité
+// unique ; le fetcher et l'hydratation du backend lisent cette valeur.
+const ANNOUNCEMENTS_CACHE_TTL_MS = 5 * 60 * 1000
 const MAX_HTML_PARSE_BYTES = 2 * 1024 * 1024  // 2MB cap, DoS defense
 const MAX_SEARCH_INPUT_LENGTH = 256
 const MAX_SEARCH_RESULTS = 25
@@ -28,6 +35,13 @@ const GEO_LOCATION_URLS = [
 // fonction est importable par MosqueSearchPane.
 function geoLocationUrls() {
     return GEO_LOCATION_URLS.slice()
+}
+
+// TTL du cache annonces, en ms (5 min). Les `const` top-level n'étant pas
+// exposés au namespace .pragma library côté QML, seul cet accesseur est
+// importable — prière de ne pas re-dupliquer le nombre magic ailleurs.
+function announcementsCacheTtlMs() {
+    return ANNOUNCEMENTS_CACHE_TTL_MS
 }
 
 // Extrait la ville d'un payload géo JSON (les deux endpoints exposent un
@@ -221,24 +235,42 @@ function sanitizeSearchResults(raw) {
     return items
 }
 
+// F-08 : TYPES validés — title/content/updated non-chaîne → défaut "" (jamais
+// .trim() sur un objet) ; id = number fini ou "" ; image bornée à 2048 car.
+// ET filtrée par isSafeRemoteImageUrl (rejetée si host non sûr). Le JSON total
+// du tableau normalisé est plafonné (troncature par la fin). La sortie est
+// idempotente : la re-normaliser ne change rien (normalizeConfPayload la
+// passe deux fois — extraction puis application).
 function normalizeAnnouncements(raw) {
     if (!Array.isArray(raw)) return []
     const items = []
     for (let i = 0; i < raw.length; ++i) {
         if (items.length >= MAX_ANNOUNCEMENTS) break
-        const item = raw[i] || {}
-        const title = (item.title || "").trim().slice(0, MAX_ANNOUNCEMENT_TEXT_LENGTH)
-        const content = (item.content || "").trim().slice(0, MAX_ANNOUNCEMENT_TEXT_LENGTH)
-        const image = (item.image || "").trim()
-        const isDesktop = item.isDesktop !== false
-        if (!isDesktop || (!title && !content && !image)) continue
+        const item = raw[i]
+        if (!item || typeof item !== "object") continue
+        const title = typeof item.title === "string"
+            ? item.title.trim().slice(0, MAX_ANNOUNCEMENT_TEXT_LENGTH) : ""
+        const content = typeof item.content === "string"
+            ? item.content.trim().slice(0, MAX_ANNOUNCEMENT_TEXT_LENGTH) : ""
+        // Pas de troncature : une URL coupée est cassée ET pourrait tromper le
+        // contrôle d'host — > 2048 car. (plafond de isSafeRemoteImageUrl) = rejet.
+        const rawImage = typeof item.image === "string" ? item.image.trim() : ""
+        const image = isSafeRemoteImageUrl(rawImage) ? rawImage : ""
+        const updated = typeof item.updated === "string"
+            ? item.updated.trim().slice(0, MAX_ANNOUNCEMENT_TEXT_LENGTH) : ""
+        const id = (typeof item.id === "number" && Number.isFinite(item.id)) ? item.id : ""
+        if (item.isDesktop === false || (!title && !content && !image)) continue
         items.push({
-            id: item.id || i,
+            id: id,
             title: title,
             content: content,
             image: image,
-            updated: item.updated || ""
+            updated: updated
         })
+    }
+    // Plafond mémoire global : tronquer d'abord, rejeter le reste.
+    while (items.length > 0 && JSON.stringify(items).length > MAX_ANNOUNCEMENTS_JSON_BYTES) {
+        items.pop()
     }
     return items
 }
@@ -488,7 +520,7 @@ function extractAnnouncementsFromHtml(html) {
 function isSafeRemoteImageUrl(raw) {
     const value = (raw || "").trim()
     if (!value) return false
-    if (value.length > 2048) return false
+    if (value.length > MAX_ANNOUNCEMENT_IMAGE_LENGTH) return false
     if (/^(?:javascript|data|file):/i.test(value)) return false
     // Allowlist mawaqit.net (et ses sous-domaines images./assets./cdn.)
     return /^https:\/\/(?:[\w-]+\.)?mawaqit\.net\//i.test(value)

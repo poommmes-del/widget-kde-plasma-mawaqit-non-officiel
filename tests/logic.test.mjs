@@ -782,6 +782,72 @@ check("extractConfFromSearchResponse renvoie null sur times invalides (F-09)", (
     assert.equal(extractConfFromSearchResponse(payload, "t"), null)
 })
 
+// === F-08 : normalizeAnnouncements — types, bornes, idempotence ===
+
+check("normalizeAnnouncements ne lève plus sur champs non-chaîne (F-08)", () => {
+    let items
+    assert.doesNotThrow(() => { normalizeAnnouncements([{ title: {} }]) })
+    items = normalizeAnnouncements([
+        { title: {}, content: 42, image: [], updated: {}, id: NaN, isDesktop: true }
+    ])
+    assert.equal(items.length, 0, "tout vide → exclu, jamais de .trim() sur objet")
+    items = normalizeAnnouncements([{ title: {}, content: "texte", isDesktop: true }])
+    assert.equal(items.length, 1)
+    assert.equal(items[0].title, "")
+    assert.equal(items[0].content, "texte")
+    assert.equal(items[0].image, "")
+    assert.equal(items[0].updated, "")
+    assert.equal(items[0].id, "")
+})
+
+check("normalizeAnnouncements id = number fini ou '' (F-08)", () => {
+    const items = normalizeAnnouncements([
+        { title: "a", id: 5 },
+        { title: "b", id: "7" },
+        { title: "c", id: Infinity },
+        { title: "d", id: null },
+        { title: "e" }
+    ])
+    // compare via JSON : les objets vivent dans le contexte vm (prototypes
+    // d'un autre realm → deepEqual strict échoue sur la référence du proto).
+    assert.equal(items.map(i => i.id).join("|"), "5||||")
+})
+
+check("normalizeAnnouncements image > 2048 ou host non-sûre rejetée (F-08)", () => {
+    const long = "https://mawaqit.net/" + "x".repeat(2100)
+    const items = normalizeAnnouncements([
+        { title: "longue", image: long },
+        { title: "hote", image: "https://evil.example.com/a.png" },
+        { title: "plainhttp", image: "http://mawaqit.net/a.png" },
+        { title: "ok", image: "HTTPS://IMG.MAWAQIT.NET/a.png".toLowerCase() }
+    ])
+    assert.equal(items[0].image, "", "> 2048 caractères rejeté")
+    assert.equal(items[1].image, "", "host non allowlisté rejeté")
+    assert.equal(items[2].image, "", "http simple rejeté")
+    assert.equal(items[3].image, "https://img.mawaqit.net/a.png", "host sûr conservé")
+})
+
+check("normalizeAnnouncements JSON total <= 256 KiB (F-08)", () => {
+    const raw = Array.from({ length: MAX_ANNOUNCEMENTS + 5 }, () => ({
+        title: "T".repeat(MAX_ANNOUNCEMENT_TEXT_LENGTH),
+        content: "C".repeat(MAX_ANNOUNCEMENT_TEXT_LENGTH),
+        image: "https://mawaqit.net/" + "p".repeat(2000),
+        updated: "u".repeat(MAX_ANNOUNCEMENT_TEXT_LENGTH),
+        isDesktop: true
+    }))
+    const items = normalizeAnnouncements(raw)
+    assert.ok(JSON.stringify(items).length <= 256 * 1024,
+        "JSON normalisé borné à 256 KiB, got " + JSON.stringify(items).length)
+})
+
+check("normalizeAnnouncements idempotent (F-08, double passage normalizeConfPayload)", () => {
+    const once = normalizeAnnouncements([
+        { id: 3, title: " t ", content: 42, image: "https://mawaqit.net/a.png", updated: {}, isDesktop: true }
+    ])
+    const twice = normalizeAnnouncements(once)
+    assert.equal(JSON.stringify(twice), JSON.stringify(once))
+})
+
 check("extractConfFromSearchResponse propage shuruq du chemin 5 slots (F-09)", () => {
     const payload = JSON.stringify([{ slug: "t", name: "X", localisation: "L", times: ["05:00", "13:00", "16:00", "19:00", "21:00"], shuruq: "06:30" }])
     const conf = extractConfFromSearchResponse(payload, "t")

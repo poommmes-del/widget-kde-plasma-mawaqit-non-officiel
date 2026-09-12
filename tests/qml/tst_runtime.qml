@@ -37,7 +37,9 @@ TestCase {
             'property string cachedAnnouncements: ""\n' +
             'property var cachedAnnouncementsTs: ""\n' +
             'property string cachedAnnouncementsSlug: ""\n' +
-            'property string cachedMosqueUuid: ""\n}',
+            'property var cachedAnnouncementsVersion: ""\n' +
+            'property string cachedMosqueUuid: ""\n' +
+            'property string cachedMosqueSlug: ""\n}',
             this, "FakeSettings")
         if (props) {
             for (const k in props) settings[k] = props[k]

@@ -48,16 +48,19 @@ QtObject {
         return fallback
     }
 
+    // F-14 : purge groupée et DIFFÉRÉE. Les clés ciblées passent par le même
+    // chemin debounce que setProperty (écrire "" = vider). On ne touche NI au
+    // timer global NI aux _values/_pending des autres clés — un clear() ne
+    // perd plus les writes en attente d'un autre tableau. setProperty compare
+    // avant de muter : une clé déjà vide n'est jamais réécrite, donc une
+    // purge de démarrage ne se répète pas à chaque lancement.
     function clear(keys) {
-        if (keys && keys.length) {
-            for (let i = 0; i < keys.length; ++i) {
-                const k = keys[i]
-                delete _values[k]
-                if (settings) settings[k] = ""
-            }
+        if (!keys || !keys.length) return
+        for (let i = 0; i < keys.length; ++i) {
+            const k = keys[i]
+            if (k in _values) delete _values[k]
+            setProperty(k, "")
         }
-        _flushTimer.stop()
-        _pending = ({})
     }
 
     function flushImmediate() {

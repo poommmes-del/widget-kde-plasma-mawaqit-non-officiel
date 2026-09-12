@@ -21,6 +21,10 @@ Item {
     property var settings: Plasmoid.configuration
     property int cacheSchemaVersion: 2
     property int weatherCacheSchemaVersion: 3
+    // F-04 : version du schéma du cache annonces. Bumper de 1 quand la forme
+    // des items normalisés change ; une cache-tag plus ancienne est purgée à
+    // l'hydratation (jamais hydratée partiellement).
+    readonly property int announcementsCacheVersion: 1
     readonly property int cacheTtlMs: 24 * 60 * 60 * 1000          // 24h
     readonly property int weatherCacheTtlMs: 45 * 60 * 1000         // 45min
     readonly property int maxRetryCount: 3
@@ -309,9 +313,15 @@ Item {
     // compte exactement 6 slots valides, `shuruq`/`jumua`/`jumua2` bornés.
     function updateNextPrayer(conf) {
         mosqueName = conf.name || ""
-        // CONDITIONNEL : un payload sans UUID (fallback HTML sans div weather)
-        // ne doit pas écraser l'UUID récupéré du cache dans onCompleted.
-        if (conf.mosqueUuid) mosqueUuid = conf.mosqueUuid
+        // CONDITIONNEL (F-03) : un payload sans UUID (fallback HTML sans div
+        // weather) ne conserve l'UUID courant que si le slug du payload est la
+        // cible courante — comparer AVANT d'écraser la cible. Un payload de
+        // slug divergent ne peut donc ni hériter l'UUID de l'ancienne mosquée
+        // ni y écrire le sien.
+        const payloadSlug = typeof conf.slug === "string" ? conf.slug.trim() : ""
+        const slugMatchesTarget = !payloadSlug || payloadSlug === currentSlug()
+        if (conf.mosqueUuid && slugMatchesTarget) mosqueUuid = conf.mosqueUuid
+        if (!conf.mosqueUuid && !slugMatchesTarget) mosqueUuid = ""
         rawConfTimes = Array.isArray(conf.times) ? conf.times : []
         rawConfShuruq = conf.shuruq || ""
         dailyPrayerJumua = conf.jumua || ""
@@ -339,10 +349,12 @@ Item {
         // startup, _announcementsJson starts empty so we always hit the
         // write path (correct: cache was empty too).
         const json = JSON.stringify(normalized)
-        if (_announcementsJson === json) {
-            // Same content as last call. Keep the in-memory array ref
-            // (no binding re-fire) unless the length drifted (e.g. after
-            // cache purge + reload).
+        const slug = currentSlug()
+        if (_announcementsJson === json
+            && String(pCache.getProperty("cachedAnnouncementsSlug", "")) === slug) {
+            // Same content AND same cached identity as last call. Keep the
+            // in-memory array ref (no binding re-fire) unless the length
+            // drifted (e.g. after cache purge + reload).
             if (!Array.isArray(announcements) || announcements.length !== normalized.length) {
                 announcements = normalized
             }
@@ -352,6 +364,10 @@ Item {
         announcements = normalized
         pCache.setProperty("cachedAnnouncements", json)
         pCache.setProperty("cachedAnnouncementsTs", Math.floor(Date.now() / 1000))
+        // F-04 : identité persistée avec le payload — l'hydratation refuse
+        // un cache dont le slug ou la version ne correspond pas à la cible.
+        pCache.setProperty("cachedAnnouncementsSlug", slug)
+        pCache.setProperty("cachedAnnouncementsVersion", announcementsCacheVersion)
     }
 
     // Reset weather UI state. Single source of truth — appelé par
@@ -491,6 +507,19 @@ Item {
         lastPrayerDataDay = ""
         prayerNotificationTimer.stop()
         clearWeatherState()
+        // F-03 : la météo/UUID de l'ancienne mosquée ne survit PAS au
+        // changement de cible — en mémoire ET en cache (purge différée).
+        mosqueUuid = ""
+        _purgeMosqueIdentityCache()
+    }
+
+    // Clés d'identité météo/UUID rattachées à UNE mosquée (F-03). Purge
+    // groupée via CacheStore (différée, préserve les autres pending writes).
+    function _purgeMosqueIdentityCache() {
+        pCache.clear(["cachedMosqueUuid", "cachedMosqueSlug",
+                      "cachedWeatherData", "cachedWeatherDataTs",
+                      "cachedWeatherDataVersion", "cachedWeatherUuid",
+                      "cachedWeatherCity"])
     }
 
     // === Lifecycle ===
@@ -498,6 +527,16 @@ Item {
 
     Component.onCompleted: {
         lastCountdownTickMs = _nowMs()
+        hydrateFromCache()
+        pFetcher.fetchNextPrayer()
+    }
+
+    // Corps du démarrage (F-03/F-04/F-14) — extrait de Component.onCompleted
+    // pour que les tests QML simulent des lancements successifs sans URL
+    // cible valide (fetchNextPrayer reste gate, donc zéro réseau). Idempotent :
+    // relancer l'hydratation sur des clés déjà propres n'écrit rien
+    // (CacheStore.compare-before-write, purge différée).
+    function hydrateFromCache() {
         // Bump schema version : purger le payload conf obsolète pour qu'il
         // ne traîne pas dans KConfig jusqu'à un futur fetch valide. Les
         // clés méteo/annonces expirent par TTL.
@@ -505,11 +544,16 @@ Item {
         if (cachedConfVersion !== cacheSchemaVersion) {
             pCache.clear(["cachedConfData", "cachedConfDataTs",
                           "cachedConfDataVersion", "cachedConfSlug"])
+            // F-14 : réécrire la version courante derrière la purge — sinon
+            // le prochain lancement relirait 0, recroirait à un bump et
+            // repurgerait à vide à chaque démarrage.
+            pCache.setProperty("cachedConfDataVersion", cacheSchemaVersion)
         }
         const cachedWeatherVersion = Number(settings.cachedWeatherDataVersion || 0)
         if (cachedWeatherVersion !== weatherCacheSchemaVersion) {
             pCache.clear(["cachedWeatherData", "cachedWeatherDataTs",
                           "cachedWeatherDataVersion"])
+            pCache.setProperty("cachedWeatherDataVersion", weatherCacheSchemaVersion)
             // Legacy : la météo était keyée par ville (wttr.in). Si un
             // payload legacy traîne, on le vire aussi.
             pCache.clear(["cachedWeatherCity"])
@@ -520,10 +564,32 @@ Item {
         const slug = currentSlug()
         const anns = pCache.loadCachedAnnouncements()
         if (anns && anns.length > 0) {
-            announcements = anns
-            // Prime the in-memory JSON cache so the next updateAnnouncements
-            // call can fast-path identical payloads without re-stringify.
-            _announcementsJson = JSON.stringify(Logic.normalizeAnnouncements(anns))
+            // F-04 : triple identité avant hydratation — slug + version de
+            // schéma + TTL (5 min, constante unique : Logic.announcementsCacheTtlMs
+            // exposée par le fetcher). Sinon purge des 4 clés (différée,
+            // idempotente).
+            const annSlug = String(settings.cachedAnnouncementsSlug || "")
+            const annVersion = Number(settings.cachedAnnouncementsVersion || 0)
+            const annTsSec = Number(settings.cachedAnnouncementsTs || 0)
+            const annAgeMs = Math.max(0, (Math.floor(Date.now() / 1000) - annTsSec) * 1000)
+            const annIdent = slug !== "" && annSlug === slug
+                && annVersion === announcementsCacheVersion
+                && annAgeMs <= pFetcher.announcementsFetchTtlMs
+            if (annIdent) {
+                // F-08 : le modèle ne reçoit que le tableau NORMALISÉ, jamais
+                // le brut du cache (valides ou corrompus, les items bruts
+                // peuvent contenir des objets là où des chaînes sont dues).
+                announcements = Logic.normalizeAnnouncements(anns)
+                // Prime the in-memory JSON cache so the next updateAnnouncements
+                // call can fast-path identical payloads without re-stringify.
+                _announcementsJson = JSON.stringify(announcements)
+                // F-04 : le TTL mémoire survit au redémarrage — fetchAnnouncements
+                // ne repartira pas pleurer le réseau tant que la fenêtre tient.
+                pFetcher.announcementsLastFetchTsSec = annTsSec
+                pFetcher.announcementsLastFetchSlug = slug
+            } else {
+                pFetcher.clearAnnouncementsCache()
+            }
         }
         if (cached && cachedSlug === slug) {
             try {
@@ -551,20 +617,23 @@ Item {
                 _dbg("Cache load error: " + e)
             }
         }
-        // Recover mosqueUuid from cache for the weather fetch even when the
-        // search API returns [] (slug not indexed) or HTML fallback fails
-        // (SPA shell). Legacy cache stored the UUID in cachedWeatherCity /
-        // cachedWeatherUuid before the dedicated cachedMosqueUuid key landed.
-        // Regex stricte unique (logic.js) — même validation que le DTO conf.
-        const persistedUuid = settings.cachedMosqueUuid || ""
-        const legacyUuid = settings.cachedWeatherUuid || settings.cachedWeatherCity || ""
-        const recoveredUuid = Logic.normalizeMosqueUuid(persistedUuid)
-            || Logic.normalizeMosqueUuid(legacyUuid)
-        if (recoveredUuid && recoveredUuid !== mosqueUuid) {
-            mosqueUuid = recoveredUuid
-            pFetcher.fetchWeather(mosqueUuid)
+        // F-03 : l'UUID persistant ne revient que si cachedMosqueSlug EST la
+        // cible courante (un legacy sans slug ne prouve rien — remplacé par
+        // la paire cachedMosqueUuid + cachedMosqueSlug). Slug divergent ou
+        // clé orpheline : on ignore ET on purge les clés UUID/météo — purge
+        // différée et idempotente (clés déjà vides = aucune écriture).
+        const persistedUuid = String(settings.cachedMosqueUuid || "")
+        const persistedUuidSlug = String(settings.cachedMosqueSlug || "")
+        if (persistedUuid || persistedUuidSlug) {
+            const recoveredUuid = (slug !== "" && persistedUuidSlug === slug)
+                ? Logic.normalizeMosqueUuid(persistedUuid) : ""
+            if (recoveredUuid && recoveredUuid !== mosqueUuid) {
+                mosqueUuid = recoveredUuid
+                pFetcher.fetchWeather(mosqueUuid)
+            } else if (!recoveredUuid && persistedUuid !== mosqueUuid) {
+                _purgeMosqueIdentityCache()
+            }
         }
-        pFetcher.fetchNextPrayer()
     }
 
     Component.onDestruction: {

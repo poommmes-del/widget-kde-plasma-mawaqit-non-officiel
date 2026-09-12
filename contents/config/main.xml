@@ -56,10 +56,22 @@
     <entry name="cachedMosqueUuid" type="String">
       <default></default>
     </entry>
+    <!-- Identité par mosquée (F-03) : l'UUID n'est restauré que si ce slug
+         est la cible courante. -->
+    <entry name="cachedMosqueSlug" type="String">
+      <default></default>
+    </entry>
     <entry name="cachedAnnouncements" type="String">
       <default></default>
     </entry>
     <entry name="cachedAnnouncementsTs" type="Int">
+      <default>0</default>
+    </entry>
+    <!-- Identité + version de schéma du cache annonces (F-04). -->
+    <entry name="cachedAnnouncementsSlug" type="String">
+      <default></default>
+    </entry>
+    <entry name="cachedAnnouncementsVersion" type="Int">
       <default>0</default>
     </entry>
   </group>
