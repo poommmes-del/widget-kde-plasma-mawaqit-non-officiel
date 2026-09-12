@@ -68,14 +68,18 @@ QtObject {
         _flushNow()
     }
 
+    // Les lecteurs passent par getProperty (pending-aware) : un clear DIFFÉRÉ
+    // (F-14) doit être visible de la même exécution que la purge — sinon un
+    // purge-de-schéma mise en file serait re-hydraté dans la foulée depuis
+    // `settings`, annulant l'effet du bump pour ce lancement.
     function loadCachedConfData() {
-        const raw = settings ? settings.cachedConfData : ""
+        const raw = getProperty("cachedConfData", "")
         if (!raw) return null
         try { return JSON.parse(raw) } catch (e) { return null }
     }
 
     function loadCachedAnnouncements() {
-        const raw = settings ? settings.cachedAnnouncements : ""
+        const raw = getProperty("cachedAnnouncements", "")
         if (!raw) return []
         try {
             const arr = JSON.parse(raw)
@@ -84,7 +88,7 @@ QtObject {
     }
 
     function loadCachedWeather() {
-        const raw = settings ? settings.cachedWeatherData : ""
+        const raw = getProperty("cachedWeatherData", "")
         if (!raw) return null
         try { return JSON.parse(raw) } catch (e) { return null }
     }

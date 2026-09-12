@@ -515,11 +515,13 @@ Item {
 
     // Clés d'identité météo/UUID rattachées à UNE mosquée (F-03). Purge
     // groupée via CacheStore (différée, préserve les autres pending writes).
+    // cachedWeatherDataVersion est volontairement ABSENTE : c'est une clé de
+    // SCHÉMA ( bump ), pas d'identité — la purger ferait rejouer la
+    // purge-de-schéma au lancement suivant.
     function _purgeMosqueIdentityCache() {
         pCache.clear(["cachedMosqueUuid", "cachedMosqueSlug",
                       "cachedWeatherData", "cachedWeatherDataTs",
-                      "cachedWeatherDataVersion", "cachedWeatherUuid",
-                      "cachedWeatherCity"])
+                      "cachedWeatherUuid", "cachedWeatherCity"])
     }
 
     // === Lifecycle ===

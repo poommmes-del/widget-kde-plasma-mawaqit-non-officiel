@@ -222,14 +222,18 @@ TestCase {
     }
 
     // F-14 : clear() groupé + différé — ne touche ni le timer global ni les
-    // pending writes des autres clés ; idempotent sur une clé déjà vide.
+    // pending writes des autres clés ; idempotent sur une clé déjà vide ;
+    // visible IMMÉDIATEMENT des lecteurs load* (même exécution).
     function test_clear_preserve_les_autres_pending_writes() {
         const comp = Qt.createComponent("../../contents/ui/CacheStore.qml")
         compare(comp.status, Component.Ready, comp.errorString())
         const settings = Qt.createQmlObject(
             'import QtQuick 2.15\nQtObject {\n' +
             'property string cachedConfSlug: "ancien"\n' +
-            'property var cachedWeatherDataTs: 0\n}', this, "CacheStoreSettings")
+            'property string cachedConfData: ""\n' +
+            'property string cachedAnnouncements: ""\n' +
+            'property string cachedWeatherData: ""\n' +
+            'property int cachedWeatherDataTs: 0\n}', this, "CacheStoreSettings")
         const store = comp.createObject(this, { debounceMs: 60000, settings: settings })
         created.push(store)
         created.push(settings)
@@ -244,5 +248,55 @@ TestCase {
         compare(settings.cachedWeatherDataTs, 123, "write des autres clés survit au clear")
         store.clear(["cachedConfSlug"])
         compare(Object.keys(store._pending).length, 0, "clear idempotent : aucune écriture")
+        // load* doivent voir le clear EN FILE sans flush (même exécution) :
+        // on écrit d'abord « sur le disque » pour que le lecteur non
+        // conscience-du-pending trouve la valeur périmée (RED du review).
+        store.setProperty("cachedConfData", "{\"a\":1}")
+        store.setProperty("cachedWeatherData", "{\"temp_C\":\"9\"}")
+        store.flushImmediate()
+        verify(store.loadCachedConfData() !== null, "payload écrit visible du load")
+        store.clear(["cachedConfData"])
+        store.clear(["cachedWeatherData"])
+        compare(store.loadCachedConfData(), null, "clear en file visible du load (F-14)")
+        compare(store.loadCachedWeather(), null, "loadCachedWeather aussi passe-pending")
+        store.setProperty("cachedAnnouncements", "[{\"title\":\"x\"}]")
+        store.flushImmediate()
+        verify(store.loadCachedAnnouncements().length === 1)
+        store.clear(["cachedAnnouncements"])
+        compare(store.loadCachedAnnouncements().length, 0, "loadCachedAnnouncements idem")
+    }
+
+    // F-14 (review) : le purge-de-schéma mise en file doit être visible du
+    // loadCachedConfData de la MÊME exécution — un payload au schéma périmé
+    // n'est jamais hydraté au premier lancement après le bump, et la
+    // réécriture de version (F-14) n'est pas annulée par une purge ciblée.
+    function test_clear_en_file_visible_des_loaders() {
+        const fx = createBackend()
+        fx.settings.cachedConfDataVersion = 0
+        fx.settings.cachedConfData = JSON.stringify({ name: "Vieux Schéma", slug: "",
+            times: ["05:00", "06:30", "13:00", "16:00", "19:00", "21:00"] })
+        fx.settings.cachedConfSlug = ""
+        fx.b.hydrateFromCache()
+        compare(fx.b.mosqueName, "", "payload de schéma purgé jamais hydraté")
+        compare(fx.b.pCache.loadCachedConfData(), null,
+            "loadCachedConfData voit le clear en file (même exécution)")
+        compare(fx.b.pCache.getProperty("cachedConfDataVersion", 0),
+            fx.b.cacheSchemaVersion,
+            "F-14 : la réécriture de version survit à cette exécution")
+    }
+
+    // F-14 (review) : la purge d'IDENTITÉ ne touche pas la clé de SCHÉMA —
+    // changer de mosquée ne remet pas cachedWeatherDataVersion à zéro
+    // (sinon purge-de-schéma fantôme au lancement suivant).
+    function test_purge_identite_ne_touche_pas_la_version_de_schema() {
+        const fx = createBackend()
+        fx.settings.targetUrl = "https://mawaqit.net/fr/b"
+        fx.settings.cachedWeatherData = "{\"temp_C\":\"20\"}"
+        fx.settings.cachedWeatherUuid = uuidA()
+        fx.b.clearMosqueState()
+        compare(fx.b.pCache.getProperty("cachedWeatherData", "X"), "")
+        compare(fx.b.pCache.getProperty("cachedWeatherUuid", "X"), "")
+        compare(fx.b.pCache.getProperty("cachedWeatherDataVersion", -1), 3,
+            "clé de schéma intacte après purge d'identité")
     }
 }
