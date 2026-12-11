@@ -1,61 +1,175 @@
 name: CI
 
-# F-25 : Node toujours testé ; Qt6 (qmltestrunner/qmllint) et modules Plasma
-# installés au mieux — les étapes QML skippent proprement (warning, pas
-# d'échec silencieux) quand l'environnement ne les fournit pas.
+# F-25 : Node toujours testé. Les modules Plasma 6 requis par les 14 fichiers
+# de `contents/ui/` sont installés explicitement — et l'étape QML échoue si
+# l'un d'eux manque. Plus aucune dégradation silencieuse : une étape qui ne
+# peut pas exécuter ses assertions est rouge, pas verte.
+#
+# C5 (audit 2026-10-15) : `ubuntu-latest` (24.04 noble) n'a AUCUN Plasma 6 —
+# ni plasma-desktoptheme ni qml6-module-org-kde-* ; les anciens noms de
+# paquets (`qml6-module-org-kde-plasma-core/components/plasmoid`,
+# `-notification` au singulier) n'existent dans aucune suite Ubuntu. Le job
+# QML tourne donc dans un conteneur `ubuntu:26.04` (Plasma 6), sans sudo
+# (root par défaut dans un conteneur), et chaque paquet listé est requis.
+#
+# Actions épinglées par SHA (un tag flottant exécute du code tiers arbitraire
+# sur `pull_request`). Régénérer via :
+#   gh api repos/actions/checkout/git/ref/tags/v4 --jq .object.sha
+
 on:
   push:
   pull_request:
+  # TST-12 : les pins de conteneur/actions dérivent silencieusement sans
+  # exercice régulier — un run hebdomadaire (et manuel) les garde honnêtes.
+  schedule:
+    - cron: "27 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   node:
-    name: Tests Node
-    runs-on: ubuntu-latest
+    name: Tests Node ${{ matrix.node-version }} (TZ=${{ matrix.tz }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    # T-2 : la suite a contenu une bombe DST — un test affirmait « entre
+    # aujourd'hui 05:15 et demain 05:15 il y a 24 h » SANS base fixe, donc
+    # 23 h ou 25 h la nuit de chaque transition (reproduit : Pacific/Chatham,
+    # +82800000). Le test est maintenant ancré sur une date fixe, mais rien
+    # n'empêche la régression de revenir. Cette matrice est le garde.
+    # Les fuseaux retenus couvrent ce qu'un seul TZ ne couvre jamais :
+    #   Pacific/Chatham      décalage 12:45 (demi-heure ET 45 min)
+    #   Asia/Kathmandu       décalage 5:45 (quart d'heure)
+    #   Australia/Lord_Howe  passage à demi-heure, une fois par an
+    #   Europe/Paris         passage à l'heure pile, 2 fois par an
+    #   UTC                  référence, et fuseau sans DST
+    strategy:
+      fail-fast: false
+      matrix:
+        # TST-12 : Node 20 est EOL ; engines >=22 dans package.json. La
+        # matrice croise les deux LTS supportées avec les fuseaux ci-dessus.
+        node-version: [22, 24]
+        tz:
+          - UTC
+          - Europe/Paris
+          - Pacific/Chatham
+          - Asia/Kathmandu
+          - Australia/Lord_Howe
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: 20
-      - run: npm run test:node
+          node-version: ${{ matrix.node-version }}
+      # TST-13 : lockfile zéro-dépendance committé ; npm ci le vérifie.
+      - name: Installation (npm ci)
+        run: npm ci
+      - name: Suite Node complete
+        env:
+          TZ: ${{ matrix.tz }}
+        run: npm run test:node
 
   qml:
-    name: Tests QML + lint (Qt6)
-    runs-on: ubuntu-latest
+    name: Tests QML + lint (Qt6 / Plasma 6)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    container: ubuntu:26.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: 20
-      - name: Installation Qt6 + Plasma (au mieux)
+          node-version: 24
+
+      # C5 : les modules org.kde.plasma.{core,components,plasmoid} sont
+      # fournis par `plasma-desktoptheme` (Ubuntu ≥ 25.10 ; vérifié par
+      # l'index des contenus). Le PAQUET apt `qml6-module-org-kde-notifications`
+      # est au pluriel, mais le MODULE installé est `org/kde/notification`
+      # au SINGULIER (ARC-06, vérifié sur disque). `fonts-dejavu-core` n'est
+      # pas décoratif : tst_compact mesure l'encre réelle des polices.
+      # L'étape reste sans `|| echo` : une erreur apt = étape rouge.
+      - name: Installation Qt6 + modules Plasma 6
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
+          apt-get update
+          apt-get install -y --no-install-recommends \
             qt6-base-dev qt6-declarative-dev qt6-declarative-dev-tools \
-            qt6-multimedia-dev \
+            qt6-multimedia-dev qt6-qpa-plugins \
+            qml6-module-qtquick qml6-module-qtquick-controls \
+            qml6-module-qtquick-layouts qml6-module-qtmultimedia \
+            plasma-desktoptheme \
             qml6-module-org-kde-kirigami \
-            plasma-workspace-dev 2>/dev/null \
-          || echo "::warning::installation Qt/Plasma partielle — les étapes QML peuvent skipper"
-      - name: Lint QML
+            qml6-module-org-kde-notifications \
+            fonts-dejavu-core fontconfig shellcheck
+
+      # Échec nommé et lisible plutôt que 106 « module is not installed » noyés
+      # dans le log. Un module absent ici = build rouge, pas build vert.
+      - name: Vérification des modules QML requis
         run: |
-          if [ -n "${QMLLINT:-}" ] || command -v qmllint >/dev/null 2>&1 \
-              || [ -x /usr/lib/qt6/bin/qmllint ] || [ -x /usr/lib/x86_64-linux-gnu/qt6/bin/qmllint ]; then
-            npm run lint:qml
-          else
-            echo "::warning::qmllint introuvable — lint QML skippé (installer qt6-declarative-dev-tools)"
-          fi
+          missing=0
+          for m in org/kde/kirigami org/kde/plasma/core org/kde/plasma/components \
+                   org/kde/plasma/plasmoid org/kde/notification; do
+            if [ ! -d "/usr/lib/qt6/qml/$m" ] && ! ls -d /usr/lib/*/qt6/qml/"$m" >/dev/null 2>&1; then
+              echo "::error::module QML Plasma 6 absent : $m"
+              missing=1
+            fi
+          done
+          [ "$missing" -eq 0 ] || exit 1
+
+      - name: Lint QML
+        run: npm run lint:qml
+
+      # TST-11 : les scripts shell sont du code livré (release/install).
+      - name: ShellCheck (scripts)
+        run: shellcheck --severity=error scripts/*.sh
+
+      # B6 + M9 : la garde exige désormais `N passed, 0 failed` — la version
+      # `Totals: [1-9][0-9]* passed` seule acceptait un run à `180 passed,
+      # 1 failed`. `pipefail` fait remonter l'échec de qmltestrunner même
+      # quand le `tee` réussit.
+      # TST-03 : `0 failed` seul acceptait encore des tests SKIPPED (faux
+      # vert) ; la garde exige aussi `0 skipped, 0 blacklisted`.
+      # Passe xcb : impossible sans session X (il faudrait xvfb-run) — les
+      # tests restent offscreen, choix documenté au README.
       - name: Tests QML (offscreen)
         run: |
-          if [ -n "${QML_TESTRUNNER:-}" ] || command -v qmltestrunner >/dev/null 2>&1 \
-              || [ -x /usr/lib/qt6/bin/qmltestrunner ] || [ -x /usr/lib/x86_64-linux-gnu/qt6/bin/qmltestrunner ]; then
-            set +e
-            npm run test:qml > /tmp/qml-tests.log 2>&1
-            rc=$?
-            cat /tmp/qml-tests.log
-            if [ $rc -ne 0 ] && grep -q "is not installed" /tmp/qml-tests.log; then
-              echo "::warning::modules Plasma/Qt manquants dans ce runner — tests QML skippés"
-              exit 0
-            fi
-            exit $rc
-          else
-            echo "::warning::qmltestrunner introuvable — tests QML skippés (installer qt6-declarative-dev-tools)"
-          fi
+          set -o pipefail
+          npm run test:qml 2>&1 | tee /tmp/qml-tests.log
+          grep -qE "Totals: [1-9][0-9]* passed, 0 failed, 0 skipped, 0 blacklisted" /tmp/qml-tests.log \
+            || { echo "::error::tests QML absents, en échec ou skipped (Totals sans « 0 failed, 0 skipped, 0 blacklisted »)"; exit 1; }
+
+  # REL-02 : le chemin packaging n'était jamais exercé en CI. Double build
+  # reproductible (hashes identiques) + installation isolée via
+  # kpackagetool6. NOTE : le nom du paquet Ubuntu `kpackagetool6` est
+  # présumé (Debian/Ubuntu) — non vérifiable hors CI, à confirmer au
+  # premier run réel ; un échec apt ici doit rougir, pas être masqué.
+  packaging:
+    name: Packaging (release reproductible + install isolée)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    container: ubuntu:26.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Installation outils packaging
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends python3 git kpackagetool6
+      - name: Build release (a)
+        run: scripts/release.sh --outdir=/tmp/dist-a
+      - name: Build release (b, reproductibilité)
+        run: scripts/release.sh --outdir=/tmp/dist-b
+      - name: Hashes des archives identiques
+        run: |
+          za=$(find /tmp/dist-a -name '*.zip' | sort | head -1)
+          zb=$(find /tmp/dist-b -name '*.zip' | sort | head -1)
+          [ -n "$za" ] && [ -n "$zb" ] || { echo "::error::archive .zip absente"; exit 1; }
+          sha256sum "$za" "$zb"
+          cmp "$za" "$zb" || { echo "::error::archives non reproductibles (hashes différents)"; exit 1; }
+      - name: Installation isolée du paquet
+        run: |
+          pkg=$(find /tmp/dist-a -name '*.zip' | sort | head -1)
+          mkdir -p /tmp/packageroot
+          kpackagetool6 --packageroot=/tmp/packageroot --install="$pkg"
+          kpackagetool6 --packageroot=/tmp/packageroot --show org.kde.plasma.mawaqit.native

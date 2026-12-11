@@ -1,0 +1,47 @@
+CREDITS
+=======
+
+Ce paquet est distribué sous MIT (voir LICENSE) **SAUF** pour les éléments
+listés ci-dessous, qui restent sous leur propre licence.
+
+--------------------------------------------------------------------------
+contents/code/message-new-instant.oga
+--------------------------------------------------------------------------
+
+Copié **verbatim** (octet pour octet) du thème son freedesktop.org
+(`sound-theme-freedesktop`, répertoire `stereo/`). sha256 de la copie :
+
+    500dbfffb6d6b7cac73cc0b230f077d60a8ce18c94e38e0cc664c3d678fa26f0
+
+Copyright Damien Sandras.
+
+Licence : GPL-2.0-or-later (GPL version 2, ou toute version ultérieure).
+
+C'est la licence que le `debian/copyright` de référence du paquet
+`sound-theme-freedesktop` déclare pour ce fichier précis
+(`Files: stereo/message-new-instant.oga … Copyright: Damien Sandras …
+License: GPL-2+`). Une version antérieure de ce fichier affirmait
+« CC-BY-3.0 » : c'était FAUX (correction C4 de l'audit du 2026-10-15).
+
+Texte de la licence : https://www.gnu.org/licenses/old-licenses/gpl-2.0.html
+
+Ce fichier n'est **PAS** couvert par la licence MIT de ce paquet : sa
+redistribution exige le respect de la GPL-2.0-or-later (notice de copyright
+et licence conservées ; source complète disponible avec le paquet). La
+déclaration SPDX applicable au paquet dans son ensemble est
+`MIT AND GPL-2.0-or-later`.
+
+Si ce fichier est un jour remplacé par un son original, **supprimer cette
+section en même temps** (et remettre le paquet sous MIT seul).
+
+--------------------------------------------------------------------------
+images (icon.png, contents/ui/favicon.png, contents/ui/*.svg)
+--------------------------------------------------------------------------
+
+- `icon.png` et `contents/ui/favicon.png` sont IDENTIQUES octet pour octet
+  (sha256 `7026eda57e9eb982e2646587cbd9d663c13f7a5d492d092ea4c4b52b0fc37371`).
+  Origine : favicon du service mawaqit.net ; la provenance/licence amont
+  n'est pas documentée par le service et n'est pas vérifiable (M11 de
+  l'audit). Usage strictement local/personnel en attendant un asset original.
+- `contents/ui/chourouk-sunrise.svg` et `contents/ui/maghrib-sunset.svg` :
+  pictogrammes créés pour ce widget (MIT, comme le reste du paquet).

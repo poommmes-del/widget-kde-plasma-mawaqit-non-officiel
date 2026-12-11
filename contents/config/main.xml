@@ -8,8 +8,17 @@
     <entry name="targetUrl" type="String">
       <default></default>
     </entry>
-    <entry name="uiLocale" type="String">
+    <entry name="urlLocale" type="String">
       <default>fr</default>
+    </entry>
+    <!-- LOG-19a : legacy — ancien nom de urlLocale (avant rename). Migré
+         une fois au démarrage par MawaqitBackend puis vidé. -->
+    <entry name="uiLocale" type="String">
+      <default></default>
+    </entry>
+    <!-- ARC-03/07 : clé cachée (pas d'UI) — active les logs _dbg backend. -->
+    <entry name="debugLog" type="Bool">
+      <default>false</default>
     </entry>
     <entry name="enableHtmlFallback" type="Bool">
       <default>true</default>

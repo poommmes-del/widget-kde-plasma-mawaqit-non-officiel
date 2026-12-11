@@ -1,3 +1,10 @@
+SPDX-License-Identifier: MIT AND GPL-2.0-or-later
+
+Ce paquet est distribué sous licence MIT, à l'exception de
+`contents/code/message-new-instant.oga`, qui est sous GPL-2.0-or-later
+(© Damien Sandras, thème son freedesktop.org).
+Voir CREDITS pour l'attribution complète de cet élément.
+
 MIT License
 
 Copyright (c) 2026 ta

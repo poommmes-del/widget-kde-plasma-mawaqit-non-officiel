@@ -13,8 +13,11 @@ TestCase {
     property var reasonAtAbort: null
     property var seq: []
 
-    function tearDown() {
-        for (let i = 0; i < created.length; ++i) {
+    // `tearDown()` n'est PAS un hook du TestCase QML (seuls init/cleanup/
+    // initTestCase/cleanupTestCase existent) : les gardes n'étaient jamais
+    // détruits et leurs timers restaient armés d'un test à l'autre.
+    function cleanup() {
+        for (let i = created.length - 1; i >= 0; --i) {
             if (created[i]) created[i].destroy()
         }
         created = []

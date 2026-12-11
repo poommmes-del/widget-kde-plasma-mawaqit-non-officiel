@@ -2,15 +2,16 @@
   "name": "mawaqit-native",
   "version": "0.1.0",
   "private": true,
+  "license": "MIT AND GPL-2.0-or-later",
   "description": "Mawaqit widget natif pour KDE Plasma — tests/lint scripts",
   "engines": {
-    "node": ">=20"
+    "node": ">=22"
   },
   "scripts": {
     "test": "npm run test:node && npm run test:qml",
     "test:node": "node --test tests/*.mjs",
     "test:qml": "QT_QPA_PLATFORM=offscreen scripts/qt-tool.sh qmltestrunner -input tests/qml",
-    "lint:qml": "scripts/qt-tool.sh qmllint contents/ui/*.qml",
+    "lint:qml": "scripts/lint-qml.sh",
     "check": "npm test && npm run lint:qml"
   }
 }

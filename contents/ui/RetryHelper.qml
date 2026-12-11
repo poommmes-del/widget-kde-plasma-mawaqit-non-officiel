@@ -19,16 +19,25 @@ QtObject {
     }
 
     function nextDelay() {
-        return Math.min(maxDelayMs, Math.pow(2, attempt) * baseDelayMs)
+        const backoff = Math.min(maxDelayMs, Math.pow(2, attempt) * baseDelayMs)
+        // LOG-17/D4 : jitter DESCENDANT seul ×(0.75 + rand·0.25) — jamais
+        // plus long que le backoff nominal, désynchronise les retries
+        // sans allonger l'attente en pire cas.
+        return Math.max(1, Math.round(backoff * (0.75 + Math.random() * 0.25)))
     }
 
-    function schedule() {
+    // overrideMs (NET-15, Retry-After serveur) : délai jamais inférieur
+    // au backoff jitterisé, jamais supérieur à 300 s. Absent/invalide →
+    // backoff seul.
+    function schedule(overrideMs) {
         if (exhausted) {
             retryExhausted()
             return -1
         }
         attempt += 1
-        const delay = nextDelay()
+        let delay = nextDelay()
+        if (typeof overrideMs === "number" && isFinite(overrideMs) && overrideMs > 0)
+            delay = Math.max(delay, Math.min(overrideMs, 300000))
         retryScheduled(delay)
         return delay
     }

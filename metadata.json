@@ -2,14 +2,15 @@
   "KPlugin": {
     "Authors": [{"Name": "ta"}],
     "Category": "Utilities",
-    "Description": "Mawaqit widget natif pour KDE Plasma",
+    "Description": "Native prayer times widget for KDE Plasma",
+    "Description[fr]": "Mawaqit widget natif pour KDE Plasma",
     "EnabledByDefault": true,
     "Icon": "mawaqit-native",
     "Id": "org.kde.plasma.mawaqit.native",
-    "License": "MIT",
+    "License": "MIT AND GPL-2.0-or-later",
     "Name": "Mawaqit Native",
-    "Version": "0.1.0",
-    "Website": "https://mawaqit.net"
+    "Website": "https://mawaqit.net",
+    "Version": "0.1.0"
   },
   "KPackageStructure": "Plasma/Applet",
   "X-Plasma-API-Minimum-Version": "6.0"

@@ -27,6 +27,9 @@ Item {
     function start(id, abort) {
         currentFetchId = id
         abortFn = abort
+        // LOG-18 : resynchronise l'intervalle à chaque armement (la
+        // propriété a pu changer depuis la création).
+        timer.interval = root.intervalMs
         timer.restart()
     }
     // Success path: disarm and forget abortFn WITHOUT invoking it (the
@@ -41,7 +44,9 @@ Item {
     function cancel() {
         const fn = abortFn
         stop()
-        if (fn) fn()
+        // LOG-18 : un abort qui lève ne doit pas interrompre les autres
+        // annulations enchaînées par l'appelant (abortActiveRequests).
+        if (fn) { try { fn() } catch (e) {} }
     }
     // True if a guard is currently running for `id`.
     function isActive(id) {
@@ -63,7 +68,9 @@ Item {
             // l'abort doit échouer aux gardes fetchId (inoffensif).
             root.currentFetchId = -1
             root.abortFn = null
-            if (fn) fn("timeout")
+            // LOG-18 : le signal timeout part TOUJOURS, même si l'abort
+            // lève — sinon l'appelant (statuts, retry) reste pendu.
+            if (fn) { try { fn("timeout") } catch (e) {} }
             root.timeout(id)
         }
     }

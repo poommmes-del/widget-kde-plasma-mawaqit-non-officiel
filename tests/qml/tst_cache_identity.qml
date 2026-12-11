@@ -14,7 +14,10 @@ TestCase {
 
     property var created: []
 
-    function tearDown() {
+    // `cleanup()` est le hook du TestCase QML — `tearDown()` n'existe pas et
+    // n'était jamais appelé : chaque backend de ce fichier vivait jusqu'à la
+    // fin de la suite, timers et file d'écritures compris.
+    function cleanup() {
         for (let i = 0; i < created.length; ++i) {
             if (created[i]) created[i].destroy()
         }
@@ -29,7 +32,7 @@ TestCase {
         const settings = existingSettings || Qt.createQmlObject(
             'import QtQuick 2.15\nQtObject {\n' +
             'property string targetUrl: ""\n' +
-            'property string uiLocale: "fr"\n' +
+            'property string urlLocale: "fr"\n' +
             'property bool enableWeather: false\n' +
             'property bool enableHtmlFallback: true\n' +
             'property string cachedConfData: ""\n' +
@@ -116,9 +119,10 @@ TestCase {
         fx.b.hydrateFromCache()
         compare(fx.b.announcements.length, 0)
         compare(fx.b.pCache.getProperty("cachedAnnouncements", "X"), "")
-        compare(fx.b.pCache.getProperty("cachedAnnouncementsTs", -1), "")
+        // ARC-05 : clear() typé — les clés Int (Ts/Version) reviennent à 0.
+        compare(fx.b.pCache.getProperty("cachedAnnouncementsTs", -1), 0)
         compare(fx.b.pCache.getProperty("cachedAnnouncementsSlug", "X"), "")
-        compare(fx.b.pCache.getProperty("cachedAnnouncementsVersion", -1), "")
+        compare(fx.b.pCache.getProperty("cachedAnnouncementsVersion", -1), 0)
     }
 
     // F-14(3) : la purge de démarrage est différée ; un second démarrage sur
@@ -258,7 +262,7 @@ TestCase {
         store.clear(["cachedConfData"])
         store.clear(["cachedWeatherData"])
         compare(store.loadCachedConfData(), null, "clear en file visible du load (F-14)")
-        compare(store.loadCachedWeather(), null, "loadCachedWeather aussi passe-pending")
+        verify(typeof store.loadCachedWeather === "undefined", "loadCachedWeather supprimé (LOG-11) : météo passe par tryReadWeatherCache")
         store.setProperty("cachedAnnouncements", "[{\"title\":\"x\"}]")
         store.flushImmediate()
         verify(store.loadCachedAnnouncements().length === 1)
@@ -298,5 +302,104 @@ TestCase {
         compare(fx.b.pCache.getProperty("cachedWeatherUuid", "X"), "")
         compare(fx.b.pCache.getProperty("cachedWeatherDataVersion", -1), 3,
             "clé de schéma intacte après purge d'identité")
+    }
+
+    // M6 : après un flush, la valeur de référence est celle du support —
+    // une écriture EXTERNE (autre instance, édition KConfig) sur une clé
+    // déjà passée par le store doit être visible au prochain getProperty.
+    // Avant correctif, `_values` gardait la valeur pour toujours et le
+    // shadow annulait toute écriture extérieure.
+    function test_m6_valeur_externe_visible_apres_flush() {
+        const comp = Qt.createComponent("../../contents/ui/CacheStore.qml")
+        compare(comp.status, Component.Ready, comp.errorString())
+        const settings = Qt.createQmlObject(
+            'import QtQuick 2.15\nQtObject {\n' +
+            'property string cachedConfSlug: ""\n}', this, "M6Settings")
+        const store = comp.createObject(this, { debounceMs: 60000, settings: settings })
+        created.push(store)
+        created.push(settings)
+        store.setProperty("cachedConfSlug", "a")
+        store.flushImmediate()
+        compare(settings.cachedConfSlug, "a", "valeur flushée sur le support")
+        // Écriture externe au store (simulée : autre consommateur du même
+        // objet de configuration).
+        settings.cachedConfSlug = "b"
+        compare(store.getProperty("cachedConfSlug", "?"), "b",
+            "valeur externe visible après flush (pas de shadow permanent)")
+        // Et pour une clé encore en attente, le shadow DOIT persister.
+        store.setProperty("cachedConfSlug", "en vol")
+        settings.cachedConfSlug = "externe"
+        compare(store.getProperty("cachedConfSlug", "?"), "en vol",
+            "pending toujours prioritaire avant flush")
+        store.flushImmediate()
+        compare(settings.cachedConfSlug, "en vol")
+    }
+
+    // === Debounce (T-27) : la fenêtre de 1500 ms n'était jamais exécutée ===
+    // Tous les tests appelaient flushImmediate() : la temporisation elle-même,
+    // et donc la promesse « rien n'est écrit avant la fin de la fenêtre »,
+    // n'étaient vérifiées nulle part.
+    function test_debounce_n_ecrit_rien_avant_la_fenetre() {
+        const comp = Qt.createComponent("../../contents/ui/CacheStore.qml")
+        compare(comp.status, Component.Ready, comp.errorString())
+        const settings = Qt.createQmlObject(
+            'import QtQuick 2.15\nQtObject {\n' +
+            'property string cachedConfSlug: ""\n' +
+            'property string cachedConfData: ""\n' +
+            'property var cachedWeatherDataTs: 0\n}', this, "DebounceSettings")
+        const store = comp.createObject(this, { debounceMs: 40, settings: settings })
+        created.push(store)
+        created.push(settings)
+        let flushes = 0
+        store.flushed.connect(function() { flushes += 1 })
+        store.setProperty("cachedConfSlug", "mosquee-test")
+        verify(store._flushTimer.running, "la fenêtre de debounce est armée")
+        verify(store._pending.cachedConfSlug === true, "l'écriture est mise en file")
+        compare(settings.cachedConfSlug, "", "RIEN n'est écrit avant la fin de la fenêtre")
+        compare(flushes, 0, "aucun signal flushed avant la fin de la fenêtre")
+        // tryCompare() exige un nom de propriété, pas une fonction : la
+        // condition est donc évaluée dans une boucle d'attente.
+        let k = 0
+        while (k < 20 && settings.cachedConfSlug === "") { wait(20); k += 1 }
+        compare(settings.cachedConfSlug, "mosquee-test", "écrit à l'expiration de la fenêtre")
+        compare(flushes, 1, "un seul flush pour une seule fenêtre")
+    }
+
+    // m-34 : sans `settings`, les écritures doivent être DIFFÉRÉES, pas
+    // détruites — et `flushed()` ne doit pas partir, il mentirait sur l'état
+    // du fichier. Elles partent au premier flush suivant la réassignation.
+    function test_sans_settings_les_ecritures_sont_differees_pas_detruites() {
+        const comp = Qt.createComponent("../../contents/ui/CacheStore.qml")
+        compare(comp.status, Component.Ready, comp.errorString())
+        const store = comp.createObject(this, { debounceMs: 40, settings: null })
+        created.push(store)
+        let flushes = 0
+        store.flushed.connect(function() { flushes += 1 })
+        store.setProperty("cachedConfSlug", "mosquee-test")
+        store.setProperty("cachedConfData", "{\"a\":1}")
+        let k = 0
+        while (k < 20 && store._flushTimer.running) { wait(20); k += 1 }
+        compare(store._flushTimer.running, false, "la fenêtre a bien expiré")
+        compare(flushes, 0, "aucun flush émis : rien n'a été écrit")
+        compare(store.getProperty("cachedConfSlug", "PERDU"), "mosquee-test",
+            "l'écriture survit à l'absence de settings")
+        verify(store._pending.cachedConfSlug === true, "la clé reste en file d'attente")
+        verify(store._pending.cachedConfData === true, "les DEUX écritures restent en file")
+        // Réassignation : le flush suivant vide la file vers le nouveau support.
+        const settings = Qt.createQmlObject(
+            'import QtQuick 2.15\nQtObject {\n' +
+            'property string cachedConfSlug: ""\n' +
+            'property string cachedConfData: ""\n' +
+            'property var cachedWeatherDataTs: 0\n}', this, "LateSettings")
+        created.push(settings)
+        store.settings = settings
+        store.setProperty("cachedWeatherDataTs", 42)
+        k = 0
+        while (k < 20 && settings.cachedWeatherDataTs === 0) { wait(20); k += 1 }
+        compare(settings.cachedWeatherDataTs, 42, "la nouvelle écriture part")
+        compare(settings.cachedConfSlug, "mosquee-test",
+            "les écritures différées partent au flush suivant")
+        compare(settings.cachedConfData, "{\"a\":1}", "idem pour la seconde clé")
+        compare(flushes, 1, "un seul flush depuis la réassignation")
     }
 }

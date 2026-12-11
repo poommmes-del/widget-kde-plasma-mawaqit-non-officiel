@@ -20,8 +20,13 @@ TestCase {
         height: 500
     }
 
-    function fakeRoot(extra) {
-        const x = extra || {}
+    // V-9 : les DEUX littéraux traduits dont le backend compose
+    // `statusNominal`. Ils sont exposés par le TestCase (et non recopiés en
+    // dur dans la chaîne QML) pour que la comparaison reste lisible.
+    readonly property string nominalOk: "À jour"
+    readonly property string nominalLoading: "Chargement…"
+
+    function fakeRoot(extra) {        const x = extra || {}
         const geo = x.enableGeoLocation === true
         const loading = x.isLoading === true
         const usable = x.hasUsablePrayerData !== false
@@ -33,6 +38,11 @@ TestCase {
             'property bool isLoading: ' + (loading ? "true" : "false") + '\n' +
             'property bool enableGeoLocation: ' + (geo ? "true" : "false") + '\n' +
             'property string statusText: ' + JSON.stringify(status) + '\n' +
+            // V-9 : le backend est désormais l'unique juge du statut « nominal »
+            // (la vue ne re-dérive plus les littéraux traduits). Le faux root
+            // doit donc exposer la même propriété, sinon `_nominal` vaut
+            // undefined et le label de statut s'affiche toujours.
+            'readonly property bool statusNominal: statusText === "" || statusText === "' + nominalOk + '" || statusText === "' + nominalLoading + '"\n' +
             'property string mosqueName: "Mosquee Test"\n' +
             'property var dailyPrayerTimes: []\n' +
             'property var prayerIcons: []\n' +
@@ -49,8 +59,13 @@ TestCase {
             'property string temperature: ""\n' +
             'property string weatherIconName: ""\n' +
             'property bool expanded: false\n' +
+            'property bool refreshReady: true\n' +
             'function configuredLocale() { return "fr" }\n' +
-            'function prayerLabel(n) { return n }\n' +
+            // Étiquettes COHÉRENTES avec nextPrayerName/highlightedPrayerName :
+            // la version précédente renvoyait l'index numérique, donc le
+            // chemin de surlignage isNext/isActive de PrayerView ne pouvait
+            // jamais être exercé avec des valeurs qui se correspondent.
+            'function prayerLabel(n) { return ["Fajr", "Chourouk", "Dhuhr", "Asr", "Maghrib", "Isha"][n] || "" }\n' +
             'function setTargetUrl(u) { }\n' +
             'function fetchNextPrayer() { }\n' +
             'function markRefreshClick() { }\n' +
@@ -71,7 +86,11 @@ TestCase {
         return view
     }
 
-    function tearDown() {
+    // `tearDown()` n'est PAS un hook du TestCase QML (seuls init/cleanup/
+    // initTestCase/cleanupTestCase existent) : les vues et les faux roots
+    // n'étaient jamais détruits et `Component.onDestruction` ne partait
+    // jamais. D'où `cleanup()`.
+    function cleanup() {
         for (let i = created.length - 1; i >= 0; i--)
             created[i].destroy()
         created = []
@@ -120,14 +139,69 @@ TestCase {
             "notifications pane must unload when closed")
     }
 
-    // resetInternalPanels() ne doit JAMAIS crasher quand les panneaux
-    // ne sont pas chargés (Loader.item == null).
-    function test_reset_internal_panels_safe_when_unloaded() {
+    // V-7 : les deux drapeaux de main.qml sont indépendants ; c'est le
+    // ternaire `_page` de FullView qui tranche, et le header qui les tient
+    // exclusifs. Si les deux drapeaux sont vrais en même temps, la config doit
+    // gagner (index 0) et le panneau des annonces ne doit pas être chargé.
+    function test_config_page_wins_when_both_panel_flags_are_true() {
         const root = fakeRoot()
         const view = createView(root)
         wait(50)
+        root.showAnnouncementsPanel = true
+        wait(50)
+        verify(view.notificationsLoaded === true, "le panneau annonces est chargé")
+        root.showConfig = true
+        wait(50)
+        verify(view.searchPaneLoaded === true, "la config prend la priorité")
+        verify(view.notificationsLoaded === false,
+            "les deux drapeaux vrais en même temps ne doivent pas charger deux panneaux lourds")
+    }
+
+    // Les ancres objectName duPrayerView permettent d'atteindre la page
+    // prière sans passer par une position dans `children[]`.
+    function test_prayer_view_is_reachable_by_object_name() {
+        const root = fakeRoot({ statusText: "À jour" })
+        const view = createView(root)
+        wait(50)
+        const prayerView = findChild(view, "fullPrayerView")
+        verify(prayerView !== null, "fullPrayerView doit être atteignable (objectName)")
+        const list = findChild(prayerView, "prayerList")
+        verify(list !== null, "prayerList doit être atteignable (objectName)")
+        // Le faux root expose 0 créneau : la liste est vide mais présente.
+        compare(list.count, 0, "aucun créneau sans dailyPrayerTimes")
+    }
+
+    // resetInternalPanels() ne doit JAMAIS crasher quand les panneaux
+    // ne sont pas chargés (Loader.item == null) — ET, quand ils le sont, il
+    // doit réellement les remettre à zéro. L'ancien `verify(true)` de ce test
+    // était un littéral qui ne pouvait pas échouer (T-19) : une régression
+    // qui désaccouple `resetInternalPanels()` de `resetState()` passait.
+    function test_reset_internal_panels_clears_loaded_pane_and_is_safe_when_unloaded() {
+        const root = fakeRoot()
+        const view = createView(root)
+        wait(50)
+        // Panneaux déchargés : le reset ne doit pas lever…
         view.resetInternalPanels()
-        verify(true)
+        verify(!view.searchPaneLoaded, "un reset ne doit charger aucun panneau")
+        // …panneau chargé : il doit vider la saisie et le statut en cours.
+        root.showConfig = true
+        wait(100)
+        const field = findChild(view, "searchField")
+        const status = findChild(view, "searchStatus")
+        verify(field !== null, "le champ de recherche doit être atteignable (objectName)")
+        verify(status !== null, "le libellé de statut doit être atteignable (objectName)")
+        field.text = "lyon"
+        status.text = "Recherche…"
+        wait(20)
+        view.resetInternalPanels()
+        compare(field.text, "", "resetInternalPanels() doit vider la saisie en cours")
+        compare(status.text, "", "resetInternalPanels() doit vider le statut affiché")
+        // Retour au repos, puis re-reset : toujours sans lever, sans rien
+        // recharger.
+        root.showConfig = false
+        wait(50)
+        view.resetInternalPanels()
+        verify(!view.searchPaneLoaded, "un reset au repos ne doit rien recharger")
     }
 
     // F-05 : le bouton géoloc est piloté par rootNode.enableGeoLocation.
@@ -160,9 +234,8 @@ TestCase {
         verify(!btn.visible, "geo button must stay hidden when option off (opt-in)")
     }
 
-    // F-23 : statusText hors nominal visible en page prière, PlainText,
-    // avec bouton retry quand aucune donnée exploitable.
-    function test_status_label_visible_when_offline() {
+    // UI-03/D1 : statusText hors nominal est rendu; retry accessible hors ligne.
+    function test_status_label_visible_offline_retry_available() {
         const root = fakeRoot({
             statusText: "Hors ligne: aucune donnée disponible",
             isLoading: false,
@@ -171,36 +244,35 @@ TestCase {
         const view = createView(root)
         wait(50)
         const label = findChild(view, "statusLabel")
-        verify(label !== null, "status label must exist on prayer page")
-        verify(label.visible, "status label visible when statusText non-nominal")
-        verify(label.textFormat === Text.PlainText,
-            "status label must be PlainText (F-10)")
+        verify(label !== null, "statusText must be rendered in the view (UI-03/D1)")
+        verify(label.visible, "status label visible hors ligne")
+        compare(label.text, "Hors ligne: aucune donnée disponible")
         const retry = findChild(view, "retryButton")
         verify(retry !== null, "retry button must exist")
         verify(retry.visible, "retry visible when !loading && no usable data")
     }
 
-    // F-23 : état nominal "À jour" → label masqué, retry masqué (données OK).
+    // Statut nominal (« À jour ») masqué; retry masqué si données OK.
     function test_status_label_hidden_when_up_to_date() {
         const root = fakeRoot({ statusText: "À jour" })
         const view = createView(root)
         wait(50)
         const label = findChild(view, "statusLabel")
-        verify(label !== null)
-        verify(!label.visible, "status label hidden when nominal 'À jour'")
+        verify(label !== null, "status label exists (UI-03/D1)")
+        verify(!label.visible, "status label hidden when nominal (À jour)")
         const retry = findChild(view, "retryButton")
         verify(retry !== null)
         verify(!retry.visible, "retry hidden when usable data present")
     }
 
-    // F-23 : "Chargement…" + isLoading → label et retry masqués.
+    // Statut « Chargement… » nominal : label masqué pendant le chargement.
     function test_status_label_hidden_while_loading() {
         const root = fakeRoot({ statusText: "Chargement…", isLoading: true })
         const view = createView(root)
         wait(50)
         const label = findChild(view, "statusLabel")
-        verify(label !== null)
-        verify(!label.visible, "status label hidden while loading")
+        verify(label !== null, "status label exists (UI-03/D1)")
+        verify(!label.visible, "status label hidden while loading (nominal)")
         const retry = findChild(view, "retryButton")
         verify(retry !== null)
         verify(!retry.visible, "retry hidden while loading")
