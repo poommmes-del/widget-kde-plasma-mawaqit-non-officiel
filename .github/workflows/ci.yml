@@ -120,6 +120,8 @@ jobs:
           [ "$missing" -eq 0 ] || exit 1
 
       - name: Lint QML
+        env:
+          LC_ALL: C.UTF-8
         run: npm run lint:qml
 
       # TST-11 : les scripts shell sont du code livré (release/install).
