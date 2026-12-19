@@ -27,6 +27,7 @@ jobs:
       - name: Fetch release tag
         run: |
           git init
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
           git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
           git fetch --force --depth=1 origin \
             "refs/tags/${GITHUB_REF_NAME}:refs/tags/${GITHUB_REF_NAME}"
