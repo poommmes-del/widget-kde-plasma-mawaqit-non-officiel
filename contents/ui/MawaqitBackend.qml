@@ -34,9 +34,9 @@ Item {
     property int cacheSchemaVersion: 2
     property int weatherCacheSchemaVersion: 3
     // F-04 : version du schéma du cache annonces. Bumper de 1 quand la forme
-    // des items normalisés change ; une cache-tag plus ancienne est purgée à
+    // ou le filtre de normalisation change ; une cache-tag plus ancienne est purgée à
     // l'hydratation (jamais hydratée partiellement).
-    readonly property int announcementsCacheVersion: 1
+    readonly property int announcementsCacheVersion: 2
     readonly property int cacheTtlMs: 24 * 60 * 60 * 1000          // 24h
     readonly property int weatherCacheTtlMs: 45 * 60 * 1000         // 45min
     readonly property int maxRetryCount: 3

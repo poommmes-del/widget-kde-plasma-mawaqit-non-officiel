@@ -47,6 +47,9 @@ const {
   isSafeRemoteImageUrl,
   isSafeSearchInput,
   sanitizeSearchResults,
+  buildWorldSearchIndex,
+  searchWorldMosques,
+  searchNearestMosques,
   sanitizeWeatherForCache,
   mapWeatherDescToIcon,
   mapMawaqitWeatherIcon,
@@ -56,6 +59,7 @@ const {
   tryReadWeatherCache,
   capConfDataForCache,
   parseGeoCity,
+  parseGeoLocation,
   normalizeConfText,
   normalizeMosqueUuid,
   minutesOfDay,
@@ -472,7 +476,7 @@ test("M3 : isSafeRemoteImageUrl exige un vrai segment de chemin", () => {
 })
 
 test("extractConfData from <script>", () => {
-    const html = '<script>const confData = {"name":"Mosque","times":["04:00","05:30","12:30","15:45","18:20","19:50"],"jumua":"13:10","announcements":[{"id":1,"title":"Test 1","content":"Hello","isMobile":true,"isDesktop":true},{"id":2,"title":"Test 2","isMobile":true,"isDesktop":false}]}</script>'
+    const html = '<script>const confData = {"name":"Mosque","times":["04:00","05:30","12:30","15:45","18:20","19:50"],"jumua":"13:10","announcements":[{"id":1,"title":"Test 1","content":"Hello","isMobile":true,"isDesktop":true},{"id":2,"title":"Test 2","isMobile":false,"isDesktop":true}]}</script>'
     const conf = extractConfData(html)
     assert.equal(conf.name, "Mosque")
     assert.equal(conf.jumua, "13:10")
@@ -481,6 +485,60 @@ test("extractConfData from <script>", () => {
     assert.equal(announcements.length, 1)
     assert.equal(announcements[0].title, "Test 1")
     assert.equal(announcements[0].content, "Hello")
+})
+
+// Mawaqit v4.134+ n'injecte plus `confData = {...}` dans la page publique :
+// elle publie un calendrier annuel chiffré dans `#screen-payload`.
+function makeScreenPayloadHtml(payload) {
+    const key = "k3Yq9vT2mW8xR4pL7nB1cZ6hJ0sD5fGa"
+    const plain = Buffer.from(JSON.stringify(payload), "utf8")
+    const cipher = Buffer.alloc(16 + plain.length)
+    // IV factice déterministe : le déchiffreur n'utilise que les 16 premiers
+    // octets comme masque, pas comme secret.
+    for (let i = 0; i < 16; ++i) cipher[i] = i + 1
+    for (let s = 16; s < cipher.length; ++s) {
+        const o = s - 16
+        cipher[s] = plain[o] ^ cipher[o % 16] ^ key.charCodeAt(o % 32)
+    }
+    const times = ["06:43", "08:39", "12:48", "14:38", "16:58", "19:00"]
+    return '<h1>\n  Mosquée de Rueil-Malmaison - Malmaison\n</h1>'
+        + '<div id="weather" data-remote="/api/2.0/mosque/c22619a7-374d-4392-a6bd-a772bd8ea7ce/weather?unit=C"></div>'
+        + '<script>let confData2 = {"ignored":true}</script>'
+        + '<script type="application/octet-stream" id="screen-payload">'
+        + cipher.toString("base64") + '</script>'
+        + '</body>'
+}
+
+test("extractConfData lit le screen-payload chiffré (page Mawaqit v4.134)", () => {
+    const calendar = Array.from({ length: 12 }, () => ({}))
+    calendar[11] = {
+        "17": ["06:43", "08:39", "12:48", "14:38", "16:58", "19:00"],
+        "18": ["06:44", "08:40", "12:49", "14:39", "16:59", "19:01"],
+    }
+    const iqamaCalendar = Array.from({ length: 12 }, () => ({}))
+    const html = makeScreenPayloadHtml({
+        jumua: "12:30",
+        jumua2: "13:30",
+        calendar,
+        iqamaCalendar,
+    })
+    const conf = extractConfData(html, new Date(2026, 11, 17, 11, 0, 0))
+    assert.ok(conf)
+    assert.equal(conf.name, "Mosquée de Rueil-Malmaison - Malmaison")
+    assert.deepEqual(Array.from(conf.times), ["06:43", "08:39", "12:48", "14:38", "16:58", "19:00"])
+    assert.equal(conf.shuruq, "08:39")
+    assert.equal(conf.jumua, "12:30")
+    assert.equal(conf.jumua2, "13:30")
+    assert.equal(conf.mosqueUuid, "c22619a7-374d-4392-a6bd-a772bd8ea7ce")
+})
+
+test("extractConfData screen-payload : base64 invalide ou jour absent → null", () => {
+    const calendar = Array.from({ length: 12 }, () => ({}))
+    calendar[11]["17"] = ["06:43", "08:39", "12:48", "14:38", "16:58", "19:00"]
+    const missingDay = makeScreenPayloadHtml({ jumua: "12:30", calendar })
+    assert.equal(extractConfData(missingDay, new Date(2026, 11, 18, 11, 0, 0)), null)
+    const malformed = '<h1>X</h1><script id="screen-payload">!!!pas-base64!!!</script>'
+    assert.equal(extractConfData(malformed, new Date(2026, 11, 17)), null)
 })
 
 test("isSafeSearchInput rejects control chars and long input", () => {
@@ -669,6 +727,141 @@ test("sanitizeSearchResults vide un nom ou une ville contenant un format Cc/Cf",
     assert.equal(items[1].name, "AB", "U+200B strippé, pas un blanking du champ")
     assert.equal(items[1].localisation, "ville", "champ sain inchangé")
     assert.equal(items[1].slug, "ok2", "l'entrée reste sélectionnable")
+})
+
+test("buildWorldSearchIndex convertit les lignes carte en index local sûr", () => {
+    const index = buildWorldSearchIndex([
+        ["mosqueederueil", "Mosquée de Rueil-Malmaison", "20 Rue des Mazurières", "Malmaison", "92500"],
+        ["bad slug", "Invalide", "", "Ville", "00000"],
+        ["ok-vide", "", "", "", ""],
+        ["ok-controle", "A\u202EB", "x", "Ville", "75000"],
+        ["ok-long", "N".repeat(MAX_SEARCH_RESULT_TEXT_LENGTH + 50), "", "", ""],
+        null,
+        [42, "Nom", "", "", ""],
+    ])
+    assert.equal(index.length, 3)
+    assert.equal(index[0].slug, "mosqueederueil")
+    assert.equal(index[0].localisation, "Malmaison 92500")
+    assert.equal(index[1].name, "AB", "les contrôles bidi/format sont strippés")
+    assert.equal(Array.from(index[2].name).length, MAX_SEARCH_RESULT_TEXT_LENGTH,
+        "nom tronqué en points de code")
+})
+
+test("searchWorldMosques matche accents, casse, adresse, code postal et slug", () => {
+    const index = buildWorldSearchIndex([
+        ["mosqueederueil", "Mosquée de Rueil-Malmaison", "20 Rue des Mazurières", "Malmaison", "92500"],
+        ["grande-mosquee-de-lyon", "Grande Mosquée de Lyon", "1 Rue de la Paix", "Lyon", "69001"],
+    ])
+    const slugsFor = q => Array.from(searchWorldMosques(index, q), r => r.slug)
+    assert.deepEqual(slugsFor("mosquee rueil"), ["mosqueederueil"])
+    assert.deepEqual(slugsFor("MOSQUEE RUEIL"), ["mosqueederueil"])
+    assert.deepEqual(slugsFor("rue des mazurieres"), ["mosqueederueil"])
+    assert.deepEqual(slugsFor("92500"), ["mosqueederueil"])
+    assert.deepEqual(slugsFor("mosqueederueil"), ["mosqueederueil"])
+    assert.deepEqual(slugsFor("zzzz"), [])
+    const result = searchWorldMosques(index, "rueil")[0]
+    assert.equal(result.name, "Mosquée de Rueil-Malmaison")
+    assert.equal(result.localisation, "Malmaison 92500")
+    assert.equal("hay" in result, false, "l'index interne n'est pas exposé dans les résultats")
+})
+
+test("searchWorldMosques classe la ville avant les sous-chaînes d'adresse et de slug", () => {
+    // Cas réel : « nant » doit remonter Nanterre/Nantes avant les mosquées de
+    // Tadjnant (slug) et les adresses Turunlinnantie / Henri Dunant.
+    const index = buildWorldSearchIndex([
+        ["masjid-ltaqwa-tajnant-43007-algeria", "مسجد التقوى", "حي هواري بومدين تاجنانت", "تاجنانت", "43007"],
+        ["masjid-darul-aman-helsinki", "Masjid Darul Aman", "Turunlinnantie 14", "HELSINKI", "00930"],
+        ["masjid-nour-creil", "Masjid Nour", "57 Rue Henri Dunant", "Creil", "60100"],
+        ["institut-ibn-badis-nanterre", "Institut Ibn Badis", "1 rue Jean Jaurès", "Nanterre", "92000"],
+        ["mosquee-nantes", "Mosquée de Nantes", "2 rue X", "Nantes", "44000"],
+    ])
+    const slugsFor = q => Array.from(searchWorldMosques(index, q), r => r.slug)
+    const nant = slugsFor("nant")
+    assert.equal(nant[0], "institut-ibn-badis-nanterre",
+        "une ville en préfixe doit passer avant les sous-chaînes de slug/adresse")
+    assert.equal(nant[1], "mosquee-nantes", "deuxième ville en préfixe")
+    assert.ok(nant.indexOf("masjid-ltaqwa-tajnant-43007-algeria") > 1,
+        "le slug tadjnant ne doit pas passer avant une ville")
+    assert.ok(nant.indexOf("masjid-nour-creil") > 1,
+        "l'adresse Henri Dunant ne doit pas passer avant une ville")
+})
+
+test("searchWorldMosques classe la ville avant une sous-chaîne au milieu d'un mot", () => {
+    // Cas réel : « new » doit remonter Newport avant Schöneweider (Berlin) et
+    // Second New Cairo (adresse).
+    const index = buildWorldSearchIndex([
+        ["gazi-osman-pasa-cami-berlin", "Gazi Osman Paşa Cami", "Schöneweider Str. 11", "BERLIN", "12055"],
+        ["samh-bn-zyd-b2-lqahrh", "مسجد أسامة بن زيد", "Second New Cairo, Cairo Governorate", "القاهرة", "19519"],
+        ["newport-diyanet", "Newport Diyanet", "1 High Street", "NEWPORT", "NP20 2JE"],
+    ])
+    const slugs = Array.from(searchWorldMosques(index, "new"), r => r.slug)
+    assert.equal(slugs[0], "newport-diyanet", "la ville en préfixe passe devant")
+    assert.ok(slugs.indexOf("gazi-osman-pasa-cami-berlin") > 0,
+        "Schöneweider ne doit pas passer avant Newport")
+})
+
+test("searchWorldMosques classe les débuts de mot avant les sous-chaînes en milieu de ville", () => {
+    // Cas réel : « rue » doit remonter Rueil (début de mot) avant Teruel,
+    // Cintruénigo ou St-Jean-de-la-Ruelle (qui ne contiennent « rue » qu'au
+    // milieu d'un mot).
+    const index = buildWorldSearchIndex([
+        ["markez-islami-teruel", "المركز الاسلامي اندورا", "", "Teruel", "44500"],
+        ["ihsen-cintruenigo", "مسجد الإحسان", "calle francisco chivite", "Cintruénigo", "31592"],
+        ["al-baraka-sjr", "Mosquée Arrahma", "", "St-Jean-de-la-Ruelle", "45140"],
+        ["mosqueederueil", "Mosquée de Rueil-Malmaison", "20 Rue des Mazurières", "Malmaison", "92500"],
+    ])
+    const slugs = Array.from(searchWorldMosques(index, "rue"), r => r.slug)
+    assert.equal(slugs[0], "mosqueederueil",
+        "Rueil (début de mot dans le nom) passe avant les villes où « rue » est au milieu")
+    assert.ok(slugs.indexOf("markez-islami-teruel") > 0,
+        "Teruel (sous-chaîne milieu de mot) ne doit pas passer avant")
+})
+
+test("searchWorldMosques plafonne à MAX_SEARCH_RESULTS et tolère les entrées invalides", () => {
+    const rows = []
+    for (let i = 0; i < MAX_SEARCH_RESULTS + 10; ++i) {
+        rows.push(["mosquee-paris-" + i, "Mosquée de Paris " + i, "", "Paris", "75000"])
+    }
+    const index = buildWorldSearchIndex(rows)
+    assert.equal(index.length, MAX_SEARCH_RESULTS + 10)
+    assert.equal(searchWorldMosques(index, "paris").length, MAX_SEARCH_RESULTS)
+    assert.deepEqual(Array.from(searchWorldMosques(index, "")), [])
+    assert.deepEqual(Array.from(searchWorldMosques(index, "   ")), [])
+    assert.deepEqual(Array.from(searchWorldMosques(index, null)), [])
+    assert.deepEqual(Array.from(searchWorldMosques(null, "paris")), [])
+    assert.deepEqual(Array.from(searchWorldMosques([], "paris")), [])
+    assert.deepEqual(Array.from(buildWorldSearchIndex(null)), [])
+    assert.deepEqual(Array.from(buildWorldSearchIndex("pas un tableau")), [])
+})
+
+test("searchNearestMosques trie par distance et renvoie 4 résultats sûrs", () => {
+    const index = buildWorldSearchIndex([
+        ["mosquee-salam-suresnes", "Mosquée Salam", "5 Rue des Velettes", "Suresnes", "92150", 48.8754612, 2.2274346],
+        ["mosquee-arrahma-puteaux", "Mosquée Arrahma", "1 Rue X", "Puteaux", "92800", 48.8843, 2.2392],
+        ["institut-ibn-badis-nanterre", "Institut Ibn Badis", "1 Rue Y", "Nanterre", "92000", 48.8925, 2.2190],
+        ["mosquee-rueil", "Mosquée de Rueil-Malmaison", "20 Rue des Mazurières", "Malmaison", "92500", 48.8640, 2.1900],
+        ["mosquee-colombes", "Mosquée Arrahma", "Rue Z", "Colombes", "92700", 48.9230, 2.2520],
+        ["grande-mosquee-lyon", "Grande Mosquée de Lyon", "1 Rue de la Paix", "Lyon", "69001", 45.7600, 4.8300],
+        ["sans-coordonnees", "Sans coordonnées", "", "Suresnes", "92150"],
+    ])
+    const nearest = Array.from(searchNearestMosques(index, 48.8754612, 2.2274346))
+    assert.equal(nearest.length, 4, "4 résultats par défaut")
+    assert.deepEqual(nearest.map(r => r.slug), [
+        "mosquee-salam-suresnes",
+        "mosquee-arrahma-puteaux",
+        "institut-ibn-badis-nanterre",
+        "mosquee-rueil",
+    ])
+    assert.equal(nearest[0].name, "Mosquée Salam")
+    assert.equal(nearest[0].localisation, "Suresnes 92150")
+    assert.equal("lat" in nearest[0], false, "coordonnées internes non exposées")
+    assert.equal("hay" in nearest[0], false)
+    assert.deepEqual(Array.from(searchNearestMosques(index, 48.8754612, 2.2274346, 2))
+        .map(r => r.slug), ["mosquee-salam-suresnes", "mosquee-arrahma-puteaux"])
+    assert.deepEqual(Array.from(searchNearestMosques(index, 200, 2)), [])
+    assert.deepEqual(Array.from(searchNearestMosques(index, 48.8, "2.2")), [])
+    assert.deepEqual(Array.from(searchNearestMosques(null, 48.8, 2.2)), [])
+    assert.deepEqual(Array.from(searchNearestMosques(index, 0, 0, 0)), [])
 })
 
 test("HTML cap (DoS defense)", () => {
@@ -1300,6 +1493,29 @@ test("parseGeoCity reads ipapi.co payload", () => {
     assert.equal(parseGeoCity(JSON.stringify({ city: "Lyon", latitude: 45 })), "Lyon")
 })
 
+test("parseGeoLocation extrait ville et coordonnées valides des deux APIs", () => {
+    function check(json, city, latitude, longitude) {
+        const loc = parseGeoLocation(JSON.stringify(json))
+        assert.ok(loc, "localisation attendue")
+        assert.equal(loc.city, city)
+        assert.equal(loc.latitude, latitude)
+        assert.equal(loc.longitude, longitude)
+    }
+    check({ success: true, city: "  Suresnes  ", latitude: 48.8754612, longitude: 2.2274346 },
+        "Suresnes", 48.8754612, 2.2274346)
+    check({ city: "Lyon", latitude: 45.76, longitude: 4.83 }, "Lyon", 45.76, 4.83)
+    check({ success: true, city: "Lille" }, "Lille", null, null)
+    check({ latitude: 48.8, longitude: 2.2 }, "", 48.8, 2.2)
+    // Coordonnées hors bornes ou non numériques : la ville seule reste utilisable.
+    check({ city: "Lyon", latitude: 200, longitude: 4.8 }, "Lyon", null, null)
+    check({ city: "Lyon", latitude: "45.7", longitude: 4.8 }, "Lyon", null, null)
+    assert.equal(parseGeoLocation("{not json"), null)
+    assert.equal(parseGeoLocation(JSON.stringify({ success: false, city: "Lille" })), null)
+    assert.equal(parseGeoLocation(JSON.stringify({})), null)
+    assert.equal(parseGeoLocation(JSON.stringify({ city: "Lil\u202Exyz" })), null)
+    assert.equal(parseGeoLocation(null), null)
+})
+
 test("parseGeoCity rejects junk", () => {
     assert.equal(parseGeoCity("{not json"), null)
     assert.equal(parseGeoCity(JSON.stringify({ success: false })), null)
@@ -1698,12 +1914,22 @@ test("normalizeConfPayload normalise announcements + shuruq des 6 slots (F-16)",
         times: OK_TIMES_6,
         announcements: [
             { id: 1, title: "ok", isDesktop: true },
-            { title: "non desktop exclu", isDesktop: false }
+            { title: "non mobile exclu", isMobile: false, isDesktop: true }
         ]
     }, "")
     assert.equal(p.shuruq, "06:30")   // 6 slots : times[1] EST le shuruq
     assert.equal(p.announcements.length, 1)
     assert.equal(p.announcements[0].title, "ok")
+})
+
+test("normalizeAnnouncements filtre sur isMobile (mobile-only conservé, desktop-only exclu)", () => {
+    const items = normalizeAnnouncements([
+        { id: 1, title: "mobile+desktop", isMobile: true, isDesktop: true },
+        { id: 2, title: "mobile seul", isMobile: true, isDesktop: false },
+        { id: 3, title: "desktop seul", isMobile: false, isDesktop: true },
+        { id: 4, title: "sans drapeau", isDesktop: true }
+    ])
+    assert.equal(items.map(i => i.id).join("|"), "1|2|4")
 })
 
 test("extractConfFromSearchResponse renvoie null sur times invalides (F-09)", () => {

@@ -470,6 +470,251 @@ function sanitizeSearchResults(raw) {
     return items
 }
 
+// Recherche locale de secours : la liste monde est un tableau de lignes
+// compactes [slug, name, address, city, zipcode] (voir mosqueWorldData.js).
+// L'index ci-dessous est construit une seule fois dans le panneau, puis purgé
+// avec lui ; il n'est jamais persisté.
+const MAX_WORLD_SEARCH_ENTRIES = 30000
+
+function foldSearchText(raw) {
+    if (typeof raw !== "string") return ""
+    let s = raw.toLowerCase()
+    if (typeof s.normalize === "function") {
+        try {
+            s = s.normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+        } catch (e) {
+            // moteur sans normalize : repli sur la casse seule
+        }
+    }
+    return s
+}
+
+function worldRowString(row, idx) {
+    const v = row[idx]
+    return typeof v === "string" ? v.trim() : ""
+}
+
+function worldRowCoordinate(row, idx) {
+    const v = row[idx]
+    return typeof v === "number" && Number.isFinite(v) ? v : null
+}
+
+// Coordonnées GPS du dataset monde : lat/lng finis et dans les bornes.
+// Un payload géo sans coordonnées valides reste exploitable pour sa ville.
+function parseGeoLocation(jsonText) {
+    if (typeof jsonText !== "string") return null
+    let data
+    try {
+        data = JSON.parse(jsonText)
+    } catch (e) {
+        return null
+    }
+    if (!data || typeof data !== "object") return null
+    if (data.success === false) return null
+    let city = ""
+    if (data.city !== undefined && data.city !== null) {
+        if (typeof data.city !== "string") return null
+        const trimmed = data.city.trim()
+        if (trimmed) {
+            if (UNSAFE_FORMAT_RE.test(trimmed)) return null
+            if (codePointLength(trimmed) > MAX_GEO_CITY_LENGTH) return null
+            city = trimmed
+        }
+    }
+    let latitude = null
+    let longitude = null
+    if (typeof data.latitude === "number" && Number.isFinite(data.latitude)
+        && typeof data.longitude === "number" && Number.isFinite(data.longitude)
+        && data.latitude >= -90 && data.latitude <= 90
+        && data.longitude >= -180 && data.longitude <= 180) {
+        latitude = data.latitude
+        longitude = data.longitude
+    }
+    if (!city && latitude === null) return null
+    return { city: city, latitude: latitude, longitude: longitude }
+}
+
+// Un « mot » commence après un séparateur. ASCII alphanumérique = mot ;
+// tout code > 127 (arabe, etc.) est aussi un mot. Les caractères déjà foldés
+// sont en minuscules, donc seul [a-z0-9] compte côté ASCII.
+function isSearchWordChar(code) {
+    if (code >= 48 && code <= 57) return true
+    if (code >= 97 && code <= 122) return true
+    return code > 127
+}
+
+function hasWordPrefix(hay, token) {
+    if (!hay || !token) return false
+    let from = 0
+    while (true) {
+        const idx = hay.indexOf(token, from)
+        if (idx === -1) return false
+        if (idx === 0 || !isSearchWordChar(hay.charCodeAt(idx - 1))) return true
+        from = idx + 1
+    }
+}
+
+// Rang d'un token : plus petit = plus pertinent. La ville qui COMMENCE par le
+// token passe avant un début de mot dans le nom (Rueil pour « rue »), qui
+// passe avant une sous-chaîne en milieu de ville (St-Jean-de-la-Ruelle,
+// Teruel, Cintruénigo). Puis nom contient, adresse, slug, sous-chaîne brute.
+function searchTokenTier(entry, token) {
+    if (entry.zipHay === token || entry.cityHay === token) return 0
+    if (entry.cityHay.indexOf(token) === 0) return 1
+    if (hasWordPrefix(entry.nameHay, token)) return 2
+    if (entry.cityHay.indexOf(token) !== -1) return 3
+    if (entry.nameHay.indexOf(token) !== -1) return 4
+    if (hasWordPrefix(entry.addressHay, token)) return 5
+    if (hasWordPrefix(entry.slugHay, token)) return 6
+    if (entry.hay.indexOf(token) !== -1) return 7
+    return -1
+}
+
+function buildWorldSearchIndex(rows) {
+    if (!Array.isArray(rows)) return []
+    const out = []
+    for (let i = 0; i < rows.length && out.length < MAX_WORLD_SEARCH_ENTRIES; ++i) {
+        const row = rows[i]
+        if (!Array.isArray(row)) continue
+        const slug = worldRowString(row, 0)
+        if (!slug || slug === "." || slug === "..") continue
+        if (slug.length > MAX_SLUG_LENGTH) continue
+        if (!URL_SLUG_RE.test(slug)) continue
+        const name = sliceCodePoints(stripDisplayControls(worldRowString(row, 1)),
+            MAX_SEARCH_RESULT_TEXT_LENGTH)
+        if (!name) continue
+        const address = sliceCodePoints(stripDisplayControls(worldRowString(row, 2)),
+            MAX_SEARCH_RESULT_TEXT_LENGTH)
+        const city = sliceCodePoints(stripDisplayControls(worldRowString(row, 3)),
+            MAX_SEARCH_RESULT_TEXT_LENGTH)
+        const zipcode = sliceCodePoints(stripDisplayControls(worldRowString(row, 4)), 32)
+        let localisation = city
+        if (zipcode) localisation = localisation ? localisation + " " + zipcode : zipcode
+        localisation = sliceCodePoints(localisation, MAX_SEARCH_RESULT_TEXT_LENGTH)
+        const nameHay = foldSearchText(name)
+        const addressHay = foldSearchText(address)
+        const cityHay = foldSearchText(city)
+        const zipHay = foldSearchText(zipcode)
+        const slugHay = foldSearchText(slug)
+        out.push({
+            slug: slug,
+            name: name,
+            localisation: localisation,
+            lat: worldRowCoordinate(row, 5),
+            lng: worldRowCoordinate(row, 6),
+            nameHay: nameHay,
+            addressHay: addressHay,
+            cityHay: cityHay,
+            zipHay: zipHay,
+            slugHay: slugHay,
+            hay: nameHay + " " + addressHay + " " + cityHay + " " + zipHay + " " + slugHay
+        })
+    }
+    return out
+}
+
+function searchWorldMosques(index, query) {
+    if (!Array.isArray(index) || typeof query !== "string") return []
+    const cleaned = foldSearchText(stripDisplayControls(query)).trim()
+    if (!cleaned) return []
+    const tokens = cleaned.split(/\s+/)
+    const matches = []
+    for (let i = 0; i < index.length; ++i) {
+        const entry = index[i]
+        if (!entry || typeof entry !== "object" || typeof entry.hay !== "string") continue
+        let score = 0
+        let matched = true
+        for (let t = 0; t < tokens.length; ++t) {
+            const token = tokens[t]
+            if (!token) continue
+            const tier = searchTokenTier(entry, token)
+            if (tier < 0) {
+                matched = false
+                break
+            }
+            score += tier
+        }
+        if (!matched) continue
+        matches.push({ entry: entry, score: score, order: i })
+    }
+    // Tri pertinence puis ordre dataset (stable explicite, indépendant du
+    // moteur JS). Le plafond s'applique APRÈS le tri : sinon les premiers
+    // matches du fichier masquent les villes pertinentes.
+    matches.sort(function(a, b) {
+        if (a.score !== b.score) return a.score - b.score
+        return a.order - b.order
+    })
+    const results = []
+    for (let i = 0; i < matches.length && results.length < MAX_SEARCH_RESULTS; ++i) {
+        const entry = matches[i].entry
+        results.push({
+            name: entry.name,
+            slug: entry.slug,
+            localisation: entry.localisation
+        })
+    }
+    return results
+}
+
+// Géolocalisation : « Me localiser » remonte les 4 mosquées les plus proches
+// du point IP, pas seulement celles de la ville exacte (Suresnes n'en contient
+// qu'une). Distance haversine sur les coordonnées du dataset monde.
+const DEFAULT_NEARBY_RESULTS = 4
+const EARTH_RADIUS_KM = 6371
+
+function isValidGeoCoordinate(latitude, longitude) {
+    return typeof latitude === "number" && Number.isFinite(latitude)
+        && typeof longitude === "number" && Number.isFinite(longitude)
+        && latitude >= -90 && latitude <= 90
+        && longitude >= -180 && longitude <= 180
+}
+
+function geoDistanceKm(lat1, lng1, lat2, lng2) {
+    const toRad = Math.PI / 180
+    const dLat = (lat2 - lat1) * toRad
+    const dLng = (lng2 - lng1) * toRad
+    let a = Math.sin(dLat / 2) * Math.sin(dLat / 2)
+        + Math.cos(lat1 * toRad) * Math.cos(lat2 * toRad)
+        * Math.sin(dLng / 2) * Math.sin(dLng / 2)
+    if (a < 0) a = 0
+    if (a > 1) a = 1
+    return 2 * EARTH_RADIUS_KM * Math.asin(Math.sqrt(a))
+}
+
+function searchNearestMosques(index, latitude, longitude, limit) {
+    if (!Array.isArray(index) || !isValidGeoCoordinate(latitude, longitude)) return []
+    let max = DEFAULT_NEARBY_RESULTS
+    if (limit !== undefined) {
+        if (typeof limit !== "number" || !Number.isFinite(limit)) return []
+        max = Math.floor(limit)
+        if (max <= 0) return []
+        if (max > MAX_SEARCH_RESULTS) max = MAX_SEARCH_RESULTS
+    }
+    const matches = []
+    for (let i = 0; i < index.length; ++i) {
+        const entry = index[i]
+        if (!entry || typeof entry !== "object") continue
+        if (!isValidGeoCoordinate(entry.lat, entry.lng)) continue
+        const distance = geoDistanceKm(latitude, longitude, entry.lat, entry.lng)
+        if (!Number.isFinite(distance)) continue
+        matches.push({ entry: entry, distance: distance, order: i })
+    }
+    matches.sort(function(a, b) {
+        if (a.distance !== b.distance) return a.distance - b.distance
+        return a.order - b.order
+    })
+    const results = []
+    for (let i = 0; i < matches.length && results.length < max; ++i) {
+        const entry = matches[i].entry
+        results.push({
+            name: entry.name,
+            slug: entry.slug,
+            localisation: entry.localisation
+        })
+    }
+    return results
+}
+
 // F-08 : TYPES validés — title/content/updated non-chaîne → défaut "" (jamais
 // .trim() sur un objet) ; id = number fini ou "" ; image bornée à 2048 car.
 // ET filtrée par isSafeRemoteImageUrl (rejetée si host non sûr). Le volume
@@ -495,7 +740,9 @@ function normalizeAnnouncements(raw) {
         const updated = typeof item.updated === "string"
             ? sliceCodePoints(stripDisplayControls(item.updated.trim()), MAX_ANNOUNCEMENT_TEXT_LENGTH) : ""
         const id = (typeof item.id === "number" && Number.isFinite(item.id)) ? item.id : ""
-        if (item.isDesktop === false || (!title && !content && !image)) continue
+        // La page mobile /m/<slug> liste les annonces `isMobile !== false`
+        // (même si `isDesktop: false`) et exclut les desktop-only.
+        if (item.isMobile === false || (!title && !content && !image)) continue
         items.push({
             id: id,
             title: title,
@@ -872,8 +1119,116 @@ function extractJsonObjectAt(html, startIndex) {
     return null
 }
 
+// Mawaqit v4.134+ a retiré `confData = {...}` de la page publique et publie
+// désormais un calendrier annuel chiffré (XOR + base64) dans
+// `<script id="screen-payload">`. Les constantes ci-dessous reproduisent le
+// déchiffreur du bundle public (8037 de 3109.*.js) ; les horaires du jour
+// sont ensuite tirés de calendar[month][day] comme le fait l'application.
+const SCREEN_PAYLOAD_KEY = "k3Yq9vT2mW8xR4pL7nB1cZ6hJ0sD5fGa"
+const SCREEN_PAYLOAD_RE = /<script\b[^>]*\bid\s*=\s*["']screen-payload["'][^>]*>([\s\S]*?)<\/script>/i
+
+function base64CharValue(code) {
+    if (code >= 65 && code <= 90) return code - 65
+    if (code >= 97 && code <= 122) return code - 71
+    if (code >= 48 && code <= 57) return code + 4
+    if (code === 43) return 62
+    if (code === 47) return 63
+    return -1
+}
+
+// Décodeur base64 pur JS : QML V4 n'expose pas atob de façon garantie.
+// Retourne la chaîne binaire (un char par octet) ou null si invalide.
+function decodeBase64Binary(raw) {
+    if (typeof raw !== "string") return null
+    const s = raw.replace(/\s+/g, "")
+    if (!s || s.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(s)) return null
+    let out = ""
+    for (let i = 0; i < s.length; i += 4) {
+        const c0 = base64CharValue(s.charCodeAt(i))
+        const c1 = base64CharValue(s.charCodeAt(i + 1))
+        if (c0 < 0 || c1 < 0) return null
+        const pad2 = s.charAt(i + 2) === "="
+        const pad3 = s.charAt(i + 3) === "="
+        if (pad2 && !pad3) return null
+        if (pad2 && i + 4 !== s.length) return null
+        const c2 = pad2 ? 0 : base64CharValue(s.charCodeAt(i + 2))
+        const c3 = pad3 ? 0 : base64CharValue(s.charCodeAt(i + 3))
+        if (c2 < 0 || c3 < 0) return null
+        out += String.fromCharCode((c0 << 2) | (c1 >> 4))
+        if (!pad2) out += String.fromCharCode(((c1 & 15) << 4) | (c2 >> 2))
+        if (!pad3) out += String.fromCharCode(((c2 & 3) << 6) | c3)
+    }
+    return out
+}
+
+function decryptScreenPayload(encoded) {
+    const binary = decodeBase64Binary(encoded)
+    if (!binary || binary.length <= 16) return null
+    let plain = ""
+    for (let s = 16; s < binary.length; ++s) {
+        const o = s - 16
+        plain += String.fromCharCode(
+            binary.charCodeAt(s) ^ binary.charCodeAt(o % 16)
+            ^ SCREEN_PAYLOAD_KEY.charCodeAt(o % 32))
+    }
+    try {
+        const payload = JSON.parse(plain)
+        return payload && typeof payload === "object" ? payload : null
+    } catch (e) {
+        return null
+    }
+}
+
+function decodeHtmlEntities(raw) {
+    return raw.replace(/&(#x[0-9a-f]+|#\d+|amp|quot|apos|lt|gt|nbsp);/gi,
+        function(match, entity) {
+            const e = entity.toLowerCase()
+            if (e === "amp") return "&"
+            if (e === "quot") return "\""
+            if (e === "apos") return "'"
+            if (e === "lt") return "<"
+            if (e === "gt") return ">"
+            if (e === "nbsp") return " "
+            let code = NaN
+            if (e.indexOf("#x") === 0) code = parseInt(e.slice(2), 16)
+            else if (e.charAt(0) === "#") code = parseInt(e.slice(1), 10)
+            if (!isFinite(code) || code < 32 || code > 0xffff) return match
+            return String.fromCharCode(code)
+        })
+}
+
+function extractMosqueNameFromHtml(html) {
+    const m = html.match(/<h1\b[^>]*>([\s\S]*?)<\/h1>/i)
+    if (!m) return ""
+    const text = decodeHtmlEntities(m[1].replace(/<[^>]*>/g, " "))
+    return text.replace(/\s+/g, " ").trim()
+}
+
+function extractScreenPayloadConf(html, nowDate) {
+    const m = SCREEN_PAYLOAD_RE.exec(html)
+    if (!m) return null
+    const payload = decryptScreenPayload(m[1].trim())
+    if (!payload || !Array.isArray(payload.calendar)) return null
+    const now = nowDate && typeof nowDate.getMonth === "function"
+        && typeof nowDate.getDate === "function" ? nowDate : new Date()
+    const month = payload.calendar[now.getMonth()]
+    if (!month || typeof month !== "object") return null
+    const times = month[String(now.getDate())]
+    if (!Array.isArray(times) || times.length < 5 || times.length > 6) return null
+    return {
+        name: extractMosqueNameFromHtml(html),
+        city: "",
+        times: times.slice(),
+        shuruq: times.length === 6 ? times[1] : "",
+        jumua: typeof payload.jumua === "string" ? payload.jumua : "",
+        jumua2: typeof payload.jumua2 === "string" ? payload.jumua2 : "",
+        mosqueUuid: extractMosqueUuid(html),
+        announcements: []
+    }
+}
+
 const CONF_DATA_ASSIGN_RE = /\b(?:(?:let|var|const)\s+)?confData\s*=\s*/g
-function extractConfData(html) {
+function extractConfData(html, nowDate) {
     if (!html) return null
     // Cap input size before scanning
     const capped = html.length > MAX_HTML_PARSE_BYTES ? html.slice(0, MAX_HTML_PARSE_BYTES) : html
@@ -898,7 +1253,7 @@ function extractConfData(html) {
             return conf
         } catch (e) {}
     }
-    return null
+    return extractScreenPayloadConf(capped, nowDate)
 }
 
 function extractAnnouncementsFromHtml(html) {

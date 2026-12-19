@@ -126,7 +126,7 @@ assert.match(fetcherSrc, /Choisis une mosquée/)
 assert.match(fetcherSrc, /capConfDataForCache/)
 assert.match(fetcherSrc, /clearWeatherState/)
 
-assert.match(read('contents/ui/MosqueSearchPane.qml'), /sanitizeSearchResults/)
+assert.match(read('contents/ui/MosqueSearchPane.qml'), /searchWorldMosques/)
 
 assert.match(backend, /cachedConfDataVersion/)
 assert.doesNotMatch(backend, /cachedWeatherDataVersion \|\| 0\)\s*\n\s*const ageMs/)

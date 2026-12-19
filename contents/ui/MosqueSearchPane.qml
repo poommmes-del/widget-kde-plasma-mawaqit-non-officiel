@@ -17,8 +17,6 @@ ColumnLayout {
     // géoloc IP envoie une adresse IP à un tiers, elle ne se déclenche
     // donc que si l'utilisateur l'a explicitement autorisée.
     property bool geoLocationEnabled: false
-    // Plafond mémoire réponse search (F-07), en octets.
-    readonly property int searchMaxBytes: 256 * 1024
     // NET-09 : plafond dédié des réponses de géoloc (payloads minuscules).
     readonly property int geoMaxBytes: 32 * 1024
     // NET-04 : révocation du consentement géo en cours de route — la
@@ -32,30 +30,28 @@ ColumnLayout {
             g.abort("aborted")
         }
     }
-    // F-11 : handles httpGetAsync conservés pour annulation réelle — annulés
-    // à la nouvelle recherche, au resetState, à la destruction et à chaque
-    // tentative géolocalisation.
-    property var searchRequest: null
+    // F-11 : handle httpGetAsync conservé pour annulation réelle de la géoloc.
     property var geoRequest: null
-    // V-4 : dernière requête effectivement émise — permet au debounce de
-    // s'absorber lui-même au lieu d'annuler puis de réémettre une requête
-    // identique.
-    property string _lastQuery: ""
-    // V-5 : une requête est-elle en cours ? Les boutons s'y lient pour
-    // empêcher de relancer une chaîne par-dessus une autre (autoLocate était
-    // relançable en plein milieu d'une recherche).
-    readonly property bool inFlight: searchRoot.searchRequest !== null || searchRoot.geoRequest !== null
+    // V-5 : une géoloc est-elle en cours ? Les boutons s'y lient pour
+    // empêcher de relancer une chaîne par-dessus une autre.
+    readonly property bool inFlight: searchRoot.geoRequest !== null
     // Seam de transport (même signature que Net.httpGetAsync) : la production
     // passe par net.js, les tests QML injectent un faux transport.
     property var httpGet: function(url, onSuccess, onError, options) {
         return Net.httpGetAsync(url, onSuccess, onError, options)
     }
-    // Timeouts dédiés (6 s par le brief ; réglables pour les tests).
-    property int searchTimeoutMs: 6000
+    // Seam de chargement des données monde : tests QML injectent un provider
+    // léger ; en production (null), MosqueWorldData.qml est chargé à la
+    // première recherche puis détruit.
+    property var worldEntriesProvider: null
+    property var _worldIndex: null
+    readonly property bool worldDataLoaded: searchRoot._worldIndex !== null
+    // Anti-rebond de la recherche locale au fil de la frappe.
+    property int searchDebounceMs: 150
+    // Timeout par tentative géoloc (6 s par le brief ; réglable pour tests).
     property int geoAttemptTimeoutMs: 6000
-    // Expositions pour tests (lecture seule) : statut et machine de retry.
+    // Expositions pour tests (lecture seule).
     readonly property alias statusText: searchStatus.text
-    readonly property alias retryHelper: searchRetry
 
     Layout.fillWidth: true
     Layout.fillHeight: true
@@ -70,54 +66,78 @@ ColumnLayout {
         event.accepted = true
     }
 
-    // F-11 : fermer le pane annule tout ce qui est encore en vol.
-    Component.onDestruction: searchRoot.cancelInflight("aborted")
-
-    // Reusable retry state machine
-    // m-42 : les valeurs par défaut de RetryHelper (3 / 30000 / 1000) font
-    // désormais référence pour la recherche aussi — ce panneau portait sa
-    // propre copie divergente (2 / 10000 / 1000). Reste à exposer UNE
-    // policy unique dans logic.js (hors périmètre de cette passe) et à la
-    // lier ici comme dans MawaqitBackend.
-    RetryHelper {
-        id: searchRetry
-        onRetryScheduled: function(delayMs) {
-            searchRetryTimer.interval = delayMs
-            searchRetryTimer.start()
-            searchStatus.text = i18n("Nouvel essai de recherche dans %1s", Math.round(delayMs / 1000))
-        }
-        onRetryExhausted: {
-            searchStatus.text = i18n("Recherche indisponible, réessaie plus tard")
-        }
+    // Fermer le pane annule la géoloc en vol et libère l'index monde.
+    Component.onDestruction: {
+        searchRoot.cancelInflight("aborted")
+        searchRoot.purgeWorldData()
     }
 
-    // F-11 : annulation réelle du search et de la chaîne géo en cours.
+    // F-11 : annulation réelle de la chaîne géo en cours.
     // On bump le requestSeq AVANT l'abort : abort() settle le handle de
     // façon synchrone (net.js) → onError voit un seq périmé, sort sans
-    // toucher au statut ni reschedule de retry pour une requête abandonnée.
+    // toucher au statut.
     function cancelInflight(reason) {
         searchRoot.requestSeq += 1
-        if (searchRoot.searchRequest) {
-            const h = searchRoot.searchRequest
-            searchRoot.searchRequest = null
-            h.abort(reason)
-        }
+        searchDebounceTimer.stop()
         if (searchRoot.geoRequest) {
             const g = searchRoot.geoRequest
             searchRoot.geoRequest = null
             g.abort(reason)
         }
-        searchTimeout.stop()
         geoAttemptTimer.stop()
+    }
+
+    function purgeWorldData() {
+        searchRoot._worldIndex = null
     }
 
     function resetState() {
         searchRoot.cancelInflight("aborted")
-        searchRetryTimer.stop()
         searchField.text = ""
         searchStatus.text = ""
         resultsModel.clear()
-        searchRetry.reset()
+        searchRoot.purgeWorldData()
+    }
+
+    function _loadBundledWorldRows() {
+        let rows = null
+        let component = null
+        let holder = null
+        try {
+            component = Qt.createComponent(Qt.resolvedUrl("MosqueWorldData.qml"))
+            if (component && component.status === Component.Ready) {
+                holder = component.createObject(null)
+                if (holder) rows = holder.entries
+            }
+        } catch (e) {
+            rows = null
+        }
+        if (holder && typeof holder.destroy === "function") holder.destroy()
+        if (component && typeof component.destroy === "function") component.destroy()
+        return rows
+    }
+
+    function _ensureWorldIndex() {
+        if (searchRoot._worldIndex !== null) return searchRoot._worldIndex
+        let rows = null
+        try {
+            if (searchRoot.worldEntriesProvider !== null) {
+                if (typeof searchRoot.worldEntriesProvider !== "function") return null
+                rows = searchRoot.worldEntriesProvider()
+            } else {
+                rows = _loadBundledWorldRows()
+            }
+        } catch (e) {
+            return null
+        }
+        if (!Array.isArray(rows)) return null
+        try {
+            searchRoot._worldIndex = Logic.buildWorldSearchIndex(rows)
+        } catch (e) {
+            searchRoot._worldIndex = null
+            return null
+        }
+        return searchRoot._worldIndex
     }
 
     function focusInput() {
@@ -142,9 +162,100 @@ ColumnLayout {
         return i18n("erreur inconnue")
     }
 
+    function _showSearchResults(items) {
+        if (!items || items.length === 0) {
+            searchStatus.text = i18n("Aucune mosquée trouvée")
+            return
+        }
+        searchStatus.text = i18np("%1 résultat", "%1 résultats", items.length) // qmllint disable unqualified
+        for (let i = 0; i < items.length; i++) {
+            resultsModel.append(items[i])
+        }
+        // UI-08 : un nouvel ensemble de résultats repart du haut.
+        resultsList.currentIndex = 0
+        resultsList.contentY = 0
+    }
+
+    function _runLocalSearch(query) {
+        // Démarrer une recherche annule la géoloc en vol.
+        searchRoot.cancelInflight("aborted")
+        searchStatus.text = i18n("Recherche…")
+        resultsModel.clear()
+        const index = _ensureWorldIndex()
+        if (!index) {
+            searchStatus.text = i18n("Recherche locale indisponible")
+            return
+        }
+        let items = []
+        try {
+            items = Logic.searchWorldMosques(index, query)
+        } catch (e) {
+            searchStatus.text = i18n("Recherche locale indisponible")
+            return
+        }
+        _showSearchResults(items)
+    }
+
+    function _runNearestSearch(latitude, longitude) {
+        searchRoot.cancelInflight("aborted")
+        searchStatus.text = i18n("Recherche…")
+        resultsModel.clear()
+        const index = _ensureWorldIndex()
+        if (!index) {
+            searchStatus.text = i18n("Recherche locale indisponible")
+            return
+        }
+        let items = []
+        try {
+            items = Logic.searchNearestMosques(index, latitude, longitude)
+        } catch (e) {
+            searchStatus.text = i18n("Recherche locale indisponible")
+            return
+        }
+        _showSearchResults(items)
+    }
+
+    function lookLikeMawaqitUrl(query) {
+        return /^https?:\/\//i.test(query)
+            || /^(www\.)?mawaqit\.net(\/|$)/i.test(query)
+    }
+
+    function _scheduleLiveSearch() {
+        searchDebounceTimer.stop()
+        const query = searchField.text.trim()
+        if (query.length < 2) {
+            resultsModel.clear()
+            searchStatus.text = query.length === 0
+                ? "" : i18n("Saisis au moins 2 caractères")
+            return
+        }
+        // Une URL tapée ne doit pas fermer le panneau en pleine saisie :
+        // elle reste appliquée uniquement par Entrée ou le bouton Rechercher.
+        if (lookLikeMawaqitUrl(query)) {
+            resultsModel.clear()
+            searchStatus.text = ""
+            return
+        }
+        searchDebounceTimer.restart()
+    }
+
+    function _performLiveSearch() {
+        searchDebounceTimer.stop()
+        const query = searchField.text.trim()
+        if (query.length < 2 || lookLikeMawaqitUrl(query)) return
+        if (!Logic.isSafeSearchInput(query)) {
+            resultsModel.clear()
+            searchStatus.text = i18n("Caractères non autorisés dans la recherche")
+            return
+        }
+        _runLocalSearch(query)
+    }
+
     function performSearch() {
+        searchDebounceTimer.stop()
         let query = searchField.text.trim()
         if (query.length < 2) {
+            resultsModel.clear()
             searchStatus.text = i18n("Saisis au moins 2 caractères")
             return
         }
@@ -153,8 +264,7 @@ ColumnLayout {
         // nom de mosquée qui CONTIENT la chaîne reste une recherche
         // simple. http:// explicite est REFUSÉ, jamais upgradé silencieusement.
         const hasHttpScheme = /^https?:\/\//i.test(query)
-        const looksLikeUrl = hasHttpScheme
-            || /^(www\.)?mawaqit\.net(\/|$)/i.test(query)
+        const looksLikeUrl = lookLikeMawaqitUrl(query)
         if (looksLikeUrl) {
             if (/^http:\/\//i.test(query)) {
                 searchStatus.text = i18n("URL invalide (doit être mawaqit.net)")
@@ -178,82 +288,7 @@ ColumnLayout {
             searchStatus.text = i18n("Caractères non autorisés dans la recherche")
             return
         }
-        // F-11 : démarrer une recherche annule la recherche ET la géoloc en vol.
-        searchRoot.cancelInflight("aborted")
-        searchRoot._lastQuery = query
-        searchStatus.text = i18n("Recherche…")
-        resultsModel.clear()
-        const seq = ++searchRoot.requestSeq
-        const handle = searchRoot.httpGet(
-            "https://mawaqit.net/api/2.0/mosque/search?word=" + encodeURIComponent(query),
-            function(result) {
-                if (seq !== searchRoot.requestSeq) return
-                searchRoot.searchRequest = null
-                searchTimeout.stop()
-                try {
-                    const data = JSON.parse(result.responseText)
-                    if (!Array.isArray(data) || data.length === 0) {
-                        searchStatus.text = i18n("Aucune mosquée trouvée")
-                        return
-                    }
-                    const items = Logic.sanitizeSearchResults(data)
-                    if (items.length === 0) {
-                        searchStatus.text = i18n("Aucune mosquée trouvée")
-                        return
-                    }
-                    searchRetry.reset()
-                    searchStatus.text = i18np("%1 résultat", "%1 résultats", items.length) // qmllint disable unqualified
-                    for (let i = 0; i < items.length; i++) {
-                        resultsModel.append(items[i])
-                    }
-                    // UI-08 : un nouvel ensemble de résultats repart du haut.
-                    resultsList.currentIndex = 0
-                    resultsList.contentY = 0
-                } catch (e) {
-                    searchStatus.text = i18n("Erreur de lecture des résultats")
-                    searchRetry.schedule()
-                }
-            },
-            function(err) {
-                if (seq !== searchRoot.requestSeq) return
-                searchRoot.searchRequest = null
-                searchTimeout.stop()
-                if (err && err.kind === "aborted") return
-                if (err && err.kind === "too-large") {
-                    searchRetry.reset()
-                    searchStatus.text = i18n("Réponse de recherche trop volumineuse")
-                    return
-                }
-                if (err && err.kind === "http"
-                        && !Logic.isRetryableHttpStatus(err.httpStatus)) {
-                    searchRetry.reset()
-                    if (err.httpStatus === 401 || err.httpStatus === 403) {
-                        searchStatus.text = i18n("La recherche MAWAQIT exige un compte. Colle l’URL de ta mosquée (mawaqit.net/fr/nom-de-la-mosquee).")
-                    } else {
-                        searchStatus.text = i18n("Recherche refusée (HTTP %1)", err.httpStatus)
-                    }
-                    return
-                }
-                searchStatus.text = i18n("Erreur réseau (%1)", searchRoot.errorLabel(err))
-                // F-12 : chemin terminal UNIQUE qui schedule le retry (le
-                // timer d'expiration avorte sans scheduler lui-même).
-                // NET-15 : Retry-After serveur joint au délai de retry.
-                searchRetry.schedule(err ? err.retryAfterMs : undefined)
-            },
-            {
-            headers: {"Accept": "application/json"},
-            maxResponseBytes: searchRoot.searchMaxBytes,
-            allowedHosts: ["mawaqit.net", "www.mawaqit.net"],
-            expectedContentTypes: ["application/json"]
-        }
-        )
-        // NET-10 : settlement synchrone — le handler a pu déjà relancer
-        // une chaîne (retry) qui a publié SON handle ; ne jamais écraser
-        // avec ce handle mort.
-        if (seq === searchRoot.requestSeq && !handle.settled)
-            searchRoot.searchRequest = handle
-        searchTimeout.requestSeq = seq
-        searchTimeout.restart()
+        _runLocalSearch(query)
     }
 
     // NET-01 : l'allowlist géo est l'hôte exact de l'URL de la tentative.
@@ -291,10 +326,17 @@ ColumnLayout {
                 if (seq !== searchRoot.requestSeq) return
                 searchRoot.geoRequest = null
                 geoAttemptTimer.stop()
-                const city = Logic.parseGeoCity(result.responseText)
-                if (city) {
-                    searchField.text = city
-                    searchRoot.performSearch()
+                const location = Logic.parseGeoLocation(result.responseText)
+                if (location) {
+                    if (location.city) searchField.text = location.city
+                    if (location.latitude !== null && location.longitude !== null) {
+                        if (!location.city) searchField.text = ""
+                        searchRoot._runNearestSearch(location.latitude, location.longitude)
+                    } else if (location.city) {
+                        searchRoot.performSearch()
+                    } else {
+                        geoTry(urls, idx + 1, seq)
+                    }
                 } else {
                     geoTry(urls, idx + 1, seq)
                 }
@@ -332,9 +374,9 @@ ColumnLayout {
             Accessible.name: i18n("Recherche de mosquée") // qmllint disable unqualified
             placeholderText: i18n("Ville, nom de mosquée ou URL complète…")
             onAccepted: searchRoot.performSearch()
-            // NET-05/D8 : AUCUNE recherche au fil de la frappe — requêtes
-            // partielles envoyées à mawaqit.net sans soumission supprimées.
-            // Entrée ou bouton Rechercher uniquement.
+            // Recherche locale au fil de la frappe (anti-rebond) ; les URLs
+            // restent appliquées explicitement par Entrée ou Rechercher.
+            onTextChanged: searchRoot._scheduleLiveSearch()
         }
         Button {
             objectName: "geoButton"
@@ -365,28 +407,6 @@ ColumnLayout {
         }
     }
 
-    Timer {
-        id: searchTimeout
-        property int requestSeq: 0
-        interval: searchRoot.searchTimeoutMs
-        repeat: false
-        onTriggered: {
-            if (requestSeq !== searchRoot.requestSeq) return
-            // F-12 : stop retry planifié, avorte le handle…
-            searchRetryTimer.stop()
-            const handle = searchRoot.searchRequest
-            if (handle) {
-                searchRoot.searchRequest = null
-                // …mais ne schedule PAS lui-même : abort settle le handle de
-                // façon synchrone (net.js, settlement unique) → l'erreur
-                // terminale dans onError est l'unique chemin qui schedule.
-                // Une expiration = exactement UN retry.
-                handle.abort("timeout")
-            } else {
-                searchStatus.text = i18n("Recherche expirée")
-            }
-        }
-    }
     // F-11 : timeout par tentative géoloc. À l'expiration, le handle courant
     // est avorté avec la raison "timeout" ; l'erreur terminale (onError) est
     // l'unique chemin qui fait avancer la chaîne vers l'endpoint suivant.
@@ -395,6 +415,12 @@ ColumnLayout {
     // 6.11.2), donc net.js n'a AUCUN délai propre. Ce timer est le seul
     // garde-fou, et il est obligatoire — ne pas le supprimer au nom d'un
     // « timeout natif » qui n'existe pas.
+    Timer {
+        id: searchDebounceTimer
+        interval: searchRoot.searchDebounceMs
+        repeat: false
+        onTriggered: searchRoot._performLiveSearch()
+    }
     Timer {
         id: geoAttemptTimer
         property int requestSeq: 0
@@ -408,22 +434,15 @@ ColumnLayout {
             handle.abort("timeout")
         }
     }
-    Timer {
-        id: searchRetryTimer
-        interval: 2000
-        repeat: false
-        onTriggered: searchRoot.performSearch()
-    }
-
     Label {
         id: searchStatus
         objectName: "searchStatus"
         visible: text.length > 0
         opacity: 0.7
         // m-33 : sans contrainte de largeur, `wrapMode` vaut NoWrap par
-        // défaut et QStackLayout force la géométrie — la chaîne la plus
-        // longue (« Nouvel essai de recherche dans 10s ») était coupée en
-        // plein mot. C'est aussi le dernier Label sans PlainText du fichier.
+        // défaut et QStackLayout force la géométrie — les chaînes longues
+        // étaient coupées en plein mot. C'est aussi le dernier Label sans
+        // PlainText du fichier.
         Layout.fillWidth: true
         textFormat: Text.PlainText
         elide: Text.ElideRight
@@ -472,6 +491,7 @@ ColumnLayout {
             }
             onClicked: {
                 const slug = resultsModel.get(index).slug
+                searchRoot.purgeWorldData()
                 searchRoot.urlSelected("https://mawaqit.net/" + searchRoot.localeCode + "/" + slug)
                 searchRoot.closeRequested()
             }

@@ -36,10 +36,11 @@ reproductibilité du build sont en revanche réglés.
 ## Fonctionnalités
 
 - Sélection d'une mosquée par URL publique MAWAQIT (allowlist `mawaqit.net`).
-- La recherche par nom/ville dépend de l'API MAWAQIT, qui exige désormais un
-  compte et renvoie HTTP 401/403 sans accès. Sans jeton, elle ne peut pas
-  fournir la liste des mosquées. La géolocalisation IP (optionnelle) trouve une
-  ville, mais la recherche de mosquées qui suit dépend de la même API privée.
+- Recherche locale par nom, ville, code postal ou adresse dans une carte
+  MAWAQIT embarquée (20 640 mosquées, 178 pays), chargée paresseusement à la
+  première recherche puis purgée à la fermeture ; résultats mis à jour au fil
+  de la frappe (anti-rebond 150 ms), URL sur Entrée/bouton, géoloc IP optionnelle
+  qui affiche les 4 mosquées les plus proches par coordonnées.
 - 6 horaires quotidiens (Fajr, Chourouk, Dhuhr, Asr, Maghrib, Isha).
 - **Jumua substitué à Dhuhr le vendredi** (label + heure), 2ème Jumua
   optionnelle affichée dans le footer uniquement.
@@ -69,8 +70,9 @@ Colle l'URL publique de la page MAWAQIT dans le champ de recherche ou dans
 [`https://mawaqit.net/fr/mosqueederueil`](https://mawaqit.net/fr/mosqueederueil).
 Le widget charge les horaires depuis les données publiques intégrées à cette
 page HTML ; l'option **Secours HTML** doit rester activée (activée par défaut).
-La recherche par nom/ville ne peut pas remplacer cette URL tant que MAWAQIT
-ne fournit pas d'accès à son API.
+La recherche par nom, ville, code postal ou adresse fonctionne désormais
+localement avec la carte MAWAQIT embarquée ; l'URL publique reste aussi
+acceptée et nécessaire pour charger les horaires à jour.
 
 ### Viewer d'images des annonces
 
@@ -111,7 +113,7 @@ PlasmoidItem (lifecycle + config bindings)
 
 - `MawaqitBackend.qml` = **state owner**. Ne fetch PAS. Appelle
   `pFetcher.fetchX()` pour déclencher, reçoit les setters. Déclare les
-  versions de schéma cache (conf **2**, météo **3**, annonces **1**).
+  versions de schéma cache (conf **2**, météo **3**, annonces **2**).
 - `PrayerFetcher.qml` = **network**. Annule les XHR en vol via
   `++activeFetchId/weatherFetchId/announcementsFetchId` (race-free).
 - `CacheStore.qml` = **disk**. Tous les writes cache passent par lui :
@@ -123,9 +125,11 @@ PlasmoidItem (lifecycle + config bindings)
   réseau centralisés ici.
 - `FullView.qml` = **lazy UI**. Charge Search/Notifications seulement quand
   les panneaux sont ouverts.
-- `MosqueSearchPane.qml` = **acteur réseau secondaire**. Recherche mawaqit
-  et géoloc IP tierce (`ipwho.is`, puis `ipapi.co` en repli) quand
-  l'utilisateur a activé l'option ; parle directement à `net.js`.
+- `MosqueSearchPane.qml` = **recherche locale + acteur réseau secondaire**.
+  Index monde chargé paresseusement depuis `MosqueWorldData.qml`, purgé à la
+  fermeture ; résultats au fil de la frappe (anti-rebond 150 ms) ; URL sur
+  Entrée/bouton ; géoloc IP tierce (`ipwho.is`, puis `ipapi.co`) → 4 mosquées
+  les plus proches ; XHR `net.js`.
 - `HeaderBar.qml` = **UI**. Déclenche les rafraîchissements via
   `rootNode.fetchNextPrayer()`.
 
@@ -152,14 +156,16 @@ find contents tests -type f -exec cat {} + | wc -l
 | `contents/ui/FullView.qml` | 294 | Popup 3-stack + lazy-load config/notifs |
 | `contents/ui/PrayerView.qml` | 188 | Highlight box + ListView 6-slot |
 | `contents/ui/NotificationsPanel.qml` | 315 | Annonces + image viewer |
-| `contents/ui/MosqueSearchPane.qml` | 480 | Search API + géoloc optionnelle + résultats |
+| `contents/ui/MosqueSearchPane.qml` | 500 | Recherche locale monde lazy/purge + frappe vivante anti-rebond + géoloc optionnelle (4 plus proches) + résultats |
 | `contents/ui/HeaderBar.qml` | 114 | Header (mosque + bell + refresh + gear) |
 | `contents/ui/CompactView.qml` | 558 | Panel compact : 2 lignes **centrées**, ligne supérieure +1 px si hauteur le permet, largeur réservée pour Maghrib (§ 11) |
 | `contents/ui/TimeoutTimer.qml` | 77 | Fetch-id+abort wrapper réutilisable |
 | `contents/ui/RetryHelper.qml` | 44 | Backoff exponentiel |
 | `contents/ui/CacheStore.qml` | 120 | KConfig debounced |
 | `contents/ui/configMain.qml` | 123 | UI config page |
-| `contents/ui/logic.js` | 1110 | PURE helpers (testable) |
+| `contents/ui/logic.js` | 1465 | PURE helpers (testable) |
+| `contents/ui/MosqueWorldData.qml` | 6 | Chargeur QML lazy de la carte monde |
+| `contents/code/mosqueWorldData.js` | 5 | Données carte monde générées (20 640 mosquées, lat/lng) |
 | `contents/ui/favicon.png` | — | Favicon chargée par `HeaderBar.qml` |
 | `contents/ui/chourouk-sunrise.svg` | 9 | Icône Chourouk |
 | `contents/ui/maghrib-sunset.svg` | 9 | Icône Maghrib |
@@ -167,14 +173,14 @@ find contents tests -type f -exec cat {} + | wc -l
 | `contents/code/message-new-instant.oga` | — | Son de notification, **GPL-2.0-or-later**, voir `CREDITS` |
 | `contents/config/main.xml` | 87 | Schéma KConfig |
 | `contents/config/config.qml` | 10 | Charge `contents/ui/configMain.qml` |
-| `tests/logic.test.mjs` | 2007 | helpers purs + cache + endpoints |
+| `tests/logic.test.mjs` | 2233 | helpers purs + cache + endpoints + recherche monde locale + géoloc proximité + annonces (filtre mobile) |
 | `tests/net.test.mjs` | 1121 | XHR wrapper mock |
 | `tests/naming.test.mjs` | 361 | 8 auto-tests `node:test` : anti-régression de noms périmés sur `contents/ tests/ scripts/` |
 | `tests/resource-policy.test.mjs` | 578 | guards structurels P0/P1 + anti-dérive P2-6/P2-6b |
 | `tests/qml/tst_runtime.qml` | 580 | smoke tests runtime QML (Qt6 qmltestrunner) |
 | `tests/qml/tst_fetcher_lifecycle.qml` | 635 | F-13/F-15/F-18/F-21 + too-large I-5 + HTTP 401 fallback + settlement synchrone I-1 + budget de retry B3 (transport injecté) |
 | `tests/qml/tst_cache_identity.qml` | 405 | identité cache F-14 (clear différé, schemas) |
-| `tests/qml/tst_search_pane.qml` | 291 | MosqueSearchPane (recherche + URL M3, API privée HTTP 401) |
+| `tests/qml/tst_search_pane.qml` | 254 | MosqueSearchPane : recherche locale lazy/purge + géoloc optionnelle (4 plus proches) + M7 |
 | `tests/qml/tst_fullview.qml` | 280 | FullView sur fake rootNode |
 | `tests/qml/tst_delegates.qml` | 409 | delegates prières/annonces |
 | `tests/qml/tst_timeout_timer.qml` | 97 | contrat TimeoutTimer |
@@ -184,11 +190,11 @@ find contents tests -type f -exec cat {} + | wc -l
 | `tests/qml/SearchPaneHost.qml` | 17 | hôte de test du panneau de recherche |
 | `tests/qml/tst_configmain.qml` | 166 | `configMain.qml` instancié tel quel (pas de reconstruction) : l'avertissement d'URL |
 | `tests/qml/tst_headerbar.qml` | 330 | `HeaderBar` : bouton refresh suit `refreshReady`, badge, exclusion mutuelle, a11y |
-| `tests/qml/tst_search_results.qml` | 383 | chemin nominal de recherche : modèle peuplé, gardes de saisie, URL canonique |
+| `tests/qml/tst_search_results.qml` | 444 | recherche locale monde : données embarquées, purge, saisie vivante au fil de la frappe (anti-rebond), URL canonique, clic résultat |
 | `tests/qml/tst_main.qml` | 32 | seam `plasmoidConfig`/`_cfg` de `main.qml` + charge de `contents/config/config.qml` (instanciation `PlasmoidAttached` impossible hors shell Plasma, voir garde §14 de `tests/resource-policy.test.mjs`) |
 | `tests/qml/tst_net_engine.qml` | 80 | contrat `net.js` sous moteur V4 : rejets synchrones pré-`open` (`allowedHosts`, schéma, userinfo) |
 
-**Total : 14 902 lignes** (code + tests, `contents/` + `tests/`, 41 fichiers).
+**Total : 15 632 lignes** (code + tests, `contents/` + `tests/`, 43 fichiers).
 
 ### Racine du paquet
 
@@ -304,7 +310,7 @@ d'émettre `prayerStarted`.
 | `cachedWeatherDataVersion` | Int | - | - | Pour purge si schéma change |
 | `cachedWeatherCity` | String | - | - | Legacy : écrit **en miroir** de `cachedWeatherUuid` (`PrayerFetcher.qml`) et lu en repli (`logic.js`), vidé au changement de mosquée (`MawaqitBackend.qml`) |
 | `cachedMosqueUuid` | String | - | - | UUID mosquée pour recovery si API fail |
-| `cachedAnnouncements` | String (JSON) | 5 min | **1** | Annonces mosquée |
+| `cachedAnnouncements` | String (JSON) | 5 min | **2** | Annonces mosquée |
 | `cachedAnnouncementsTs` | Int | - | - | Unix seconds |
 | `cachedAnnouncementsSlug` | String | - | - | Slug mosquée du cache annonces |
 | `cachedAnnouncementsVersion` | Int | - | - | Pour purge si schéma change |
@@ -314,7 +320,7 @@ d'émettre `prayerStarted`.
 ### Règle de bump
 
 **TOUJOURS** bumper `cacheSchemaVersion`, `weatherCacheSchemaVersion`, ou
-`announcementsCacheVersion` quand on change la **forme** du payload sérialisé. Le `Component.onCompleted`
+`announcementsCacheVersion` quand on change la **forme** ou le filtre de normalisation du payload sérialisé. Le `Component.onCompleted`
 purge auto si version mismatch.
 
 Invariants : lire la version via `pCache.getProperty(<clé>, 0)`, purger le
@@ -448,7 +454,7 @@ readonly property int cacheTtlMs: 24*60*60*1000            // 24h
 readonly property int maxRetryCount: 3
 property int cacheSchemaVersion: 2                          // PAS readonly
 property int weatherCacheSchemaVersion: 3                   // PAS readonly
-readonly property int announcementsCacheVersion: 1
+readonly property int announcementsCacheVersion: 2
 ```
 
 Test anti-régression : `resource-policy.test.mjs` assert qu'aucun
@@ -859,7 +865,7 @@ npm test      # Node suites + Qt6 qmltestrunner smoke
 
 | Suite | Compteur | Couvre |
 |---|---:|---|
-| `logic.test.mjs` | **130** cas | helpers purs (validation URL, parsing conf, mapping times, Friday pipeline, day-rollover, weather parser, sanitize, image URL safety, search input Unicode/contrôle, classification HTTP retryable, cache, endpoints géoloc) |
+| `logic.test.mjs` | **141** cas | helpers purs (validation URL, parsing conf, mapping times, Friday pipeline, day-rollover, weather parser, sanitize, image URL safety, search input Unicode/contrôle, recherche monde locale, classification HTTP retryable, cache, endpoints et proximité géoloc, annonces filtrées sur `isMobile`) |
 | `net.test.mjs` | **68** tests | XHR wrapper mock (success/error/abort/timeout/headers, `Content-Length`, plafond en `LOADING`, `responseURL`, `maxResponseBytes` fail-closed, `utf8ByteLength` 2/3/4 octets, drapeau `settled` du handle, kinds hors catalogue/prototype) |
 | `naming.test.mjs` | **8** tests | garde de renommage : masque de `contents/`, `tests/` et `scripts/` (commentaires, chaînes et regex exclus, longueur conservée donc `file:line` exact) + auto-tests du masque |
 | `resource-policy.test.mjs` | **20** tests | guards P0/P1, empaquetage/licence (B7, P-1, P-2, P-5, P-6) et anti-dérive des compteurs de ce tableau (P2-6) |
@@ -867,8 +873,8 @@ npm test      # Node suites + Qt6 qmltestrunner smoke
 | `tests/qml/tst_runtime.qml` | **31** | smoke runtime QML : `MawaqitBackend` (updateNextPrayer, **régénération de grille après vidage B2**, UUID preserved, notif exacte + dédup par slot, rollover/wake via `nowOverrideMs`, cadence et format du countdown), `PrayerFetcher` (cooldown, abort/fetchId, 4xx non-retryable), `RetryHelper` (backoff borné, épuisement, reset), load `FullView`/`main.qml` |
 | `tests/qml/tst_cache_identity.qml` | **16** | identité cache F-14 (clear différé, versions de schéma, debounce, report sans `settings`) |
 | `tests/qml/tst_fullview.qml` | **13** | lazy-load FullView : panneaux non instanciés au repos, créés/détruits à l'ouverture, `resetInternalPanels()` safe |
-| `tests/qml/tst_search_pane.qml` | **13** | MosqueSearchPane : géoloc, annulation, API privée 401, budget de réessai, **mapping FR des kinds d'erreur (M7)** |
-| `tests/qml/tst_search_results.qml` | **14** | chemin nominal de recherche : modèle peuplé, rejet des saisies trop courtes / non sûres / en bidi, URL canonique |
+| `tests/qml/tst_search_pane.qml` | **12** | MosqueSearchPane : recherche locale lazy/purge, géoloc (4 mosquées plus proches), annulation, **mapping FR des kinds d'erreur (M7)** |
+| `tests/qml/tst_search_results.qml` | **20** | recherche locale monde : données embarquées, purge, recherche vivante au fil de la frappe (anti-rebond), rejet des saisies trop courtes / non sûres / en bidi, URL canonique, clic résultat, a11y |
 | `tests/qml/tst_configmain.qml` | **12** | `configMain.qml` instancié tel quel : l'avertissement d'URL n'apparaît que sur cible invalide, aucun validator, segments `/m/` et chemins surnuméraires |
 | `tests/qml/tst_headerbar.qml` | **9** | `HeaderBar` : état du bouton de rafraîchissement, badge d'annonces, exclusion mutuelle cloche/config, noms accessibles des boutons-icône |
 | `tests/qml/tst_parse_url.qml` | **7** | `parseMawaqitUrl` (F-06) |
@@ -886,9 +892,9 @@ régénérés. Les compteurs QML sont les **totaux par classe de
 Commandes de référence :
 
 ```sh
-node --test tests/*.mjs # → 'ℹ tests 226' = 4 fichiers de suite
-                                  #   (logic auto-compte ses 130 cas et les
-                                  #    affiche : "logic tests passed (130 cas)")
+node --test tests/*.mjs # → 'ℹ tests 237' = 4 fichiers de suite
+                                  #   (logic auto-compte ses 141 cas et les
+                                  #    affiche : "logic tests passed (141 cas)")
                                   #   net = 68 cas ; naming = 8 cas ;
                                   #    resource-policy s'auto-valide (20 cas)
 
@@ -896,10 +902,10 @@ node --test tests/*.mjs # → 'ℹ tests 226' = 4 fichiers de suite
 # qmltestrunner compte aussi les cas implicites et les cas pilotés par
 # data. La seule source de vérité est sa propre sortie.
 env QT_QPA_PLATFORM=offscreen scripts/qt-tool.sh qmltestrunner -input tests/qml
-                                  # → "Totals: 204 passed, 0 failed, 0 skipped, 0 blacklisted"
+                                  # → "Totals: 209 passed, 0 failed, 0 skipped, 0 blacklisted"
 ```
 
-`Totals: 204 passed, 0 failed, 0 skipped, 0 blacklisted` est la valeur attendue sur l'arbre actuel (15 fichiers
+`Totals: 209 passed, 0 failed, 0 skipped, 0 blacklisted` est la valeur attendue sur l'arbre actuel (15 fichiers
 `tst_*.qml`). Si un `Totals:` affiche `0 passed`, ce n'est pas un succès :
 les modules QML n'ont pas été chargés et la CI le refuse explicitement
 (voir [Pièges connus](#pièges-connus) n° 6). Lancer la suite **aussi sous
