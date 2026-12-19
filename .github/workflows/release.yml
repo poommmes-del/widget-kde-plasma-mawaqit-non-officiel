@@ -25,8 +25,10 @@ jobs:
           apt-get install -y --no-install-recommends \
             gh git kpackagetool6 plasma-desktoptheme python3
       - name: Fetch release tag
+        working-directory: ${{ github.workspace }}
         run: git fetch --force origin "refs/tags/${GITHUB_REF_NAME}:refs/tags/${GITHUB_REF_NAME}"
       - name: Build package
+        working-directory: ${{ github.workspace }}
         env:
           LC_ALL: C.UTF-8
         run: scripts/release.sh --require-tag --outdir=dist
