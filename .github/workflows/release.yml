@@ -12,7 +12,6 @@ jobs:
   publish:
     name: Build and publish Plasmoid package
     runs-on: ubuntu-24.04
-    container: ubuntu:26.04
     permissions:
       contents: write
     steps:
