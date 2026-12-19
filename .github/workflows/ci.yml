@@ -99,6 +99,7 @@ jobs:
             qt6-multimedia-dev qt6-qpa-plugins \
             qml6-module-qtquick qml6-module-qtquick-controls \
             qml6-module-qtquick-layouts qml6-module-qtmultimedia \
+            qml6-module-org-kde-config \
             plasma-desktoptheme \
             qml6-module-org-kde-kirigami \
             qml6-module-org-kde-notifications \
@@ -155,7 +156,8 @@ jobs:
       - name: Installation outils packaging
         run: |
           apt-get update
-          apt-get install -y --no-install-recommends python3 git kpackagetool6
+          apt-get install -y --no-install-recommends \
+            python3 git kpackagetool6 plasma-desktoptheme
       - name: Build release (a)
         run: scripts/release.sh --outdir=/tmp/dist-a
       - name: Build release (b, reproductibilité)
@@ -172,4 +174,5 @@ jobs:
           pkg=$(find /tmp/dist-a -name '*.zip' | sort | head -1)
           mkdir -p /tmp/packageroot
           kpackagetool6 --packageroot=/tmp/packageroot --install="$pkg"
-          kpackagetool6 --packageroot=/tmp/packageroot --show org.kde.plasma.mawaqit.native
+          kpackagetool6 --type Plasma/Applet --packageroot=/tmp/packageroot --list \
+            | grep -Fx org.kde.plasma.mawaqit.native

@@ -266,7 +266,7 @@ if ! kpackagetool6 --type Plasma/Applet --packageroot "$INSTALLROOT" \
     exit 1
 fi
 if ! kpackagetool6 --type Plasma/Applet --packageroot "$INSTALLROOT" \
-        --show org.kde.plasma.mawaqit.native >/dev/null 2>&1; then
+        --list | grep -Fxq org.kde.plasma.mawaqit.native; then
     echo "release.sh: paquet introuvable après install isolée" >&2
     exit 1
 fi
