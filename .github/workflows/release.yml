@@ -12,6 +12,7 @@ jobs:
   publish:
     name: Build and publish Plasmoid package
     runs-on: ubuntu-24.04
+    container: ubuntu:26.04
     permissions:
       contents: write
     steps:
@@ -20,14 +21,12 @@ jobs:
           fetch-depth: 0
       - name: Install packaging tools
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
+          apt-get update
+          apt-get install -y --no-install-recommends \
             gh git kpackagetool6 plasma-desktoptheme python3
       - name: Fetch release tag
-        working-directory: ${{ github.workspace }}
         run: git fetch --force origin "refs/tags/${GITHUB_REF_NAME}:refs/tags/${GITHUB_REF_NAME}"
       - name: Build package
-        working-directory: ${{ github.workspace }}
         env:
           LC_ALL: C.UTF-8
         run: scripts/release.sh --require-tag --outdir=dist
