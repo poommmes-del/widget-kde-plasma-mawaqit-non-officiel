@@ -1061,6 +1061,18 @@ version est validée en **semver strict** (`X.Y.Z`), écrite dans `metadata.json
 **et** `package.json`, puis le script **s'arrête** : flux en deux temps,
 commiter ce bump puis relancer `./scripts/release.sh` pour builder.
 
+Pour publier une version sur GitHub, après le commit du bump, crée et pousse
+un tag qui correspond exactement à la version (`vX.Y.Z`) :
+
+```sh
+git tag vX.Y.Z
+git push origin vX.Y.Z
+```
+
+Le workflow `Publish release` construit et vérifie le paquet, puis crée une
+GitHub Release avec le `.zip` et son fichier `.sha256`. Le ZIP est publié
+comme asset téléchargeable; GitHub Packages reste un registre séparé.
+
 ### Recharger après modif QML
 
 ```sh
