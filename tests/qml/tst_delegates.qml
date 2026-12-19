@@ -295,11 +295,11 @@ TestCase {
     // (choix utilisateur explicite, remplace le gate D5/UI-19).
     function test_notifications_expand_toggle_and_image_default() {
         const rootNode = createNotifRoot()
-        let long = ""
+        let longText = ""
         for (let i = 0; i < 200; i++)
-            long += "mot "
+            longText += "mot "
         const panel = createView("../../contents/ui/NotificationsPanel.qml", rootNode,
-            { model: [{ title: "T", content: long, image: "https://mawaqit.net/x.png" }], width: 300, height: 500 })
+            { model: [{ title: "T", content: longText, image: "https://mawaqit.net/x.png" }], width: 300, height: 500 })
         const list = childOf(panel, "annList")
         const delegate = delegateAt(list, 0)
         const content = childOf(delegate, "annContentLabel")
