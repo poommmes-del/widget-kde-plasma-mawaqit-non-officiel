@@ -20,8 +20,8 @@ jobs:
           fetch-depth: 0
       - name: Install packaging tools
         run: |
-          apt-get update
-          apt-get install -y --no-install-recommends \
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
             gh git kpackagetool6 plasma-desktoptheme python3
       - name: Fetch release tag
         working-directory: ${{ github.workspace }}
